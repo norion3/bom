@@ -1,0 +1,636 @@
+/**
+ * stages.js
+ * @version v2.0 (Classic 50-Stage Bomberman Tables, 10 Bonus Stages, Deterministic Vertical Grid Generator & BitMask Packing - Phase 2)
+ * @changes
+ *   - 旧タワー地形定義（25m/50m/75m/100m）を初代ボンバーマン忠実の縦型スクロール迷路定義（ソロ 11x25 / マルチ予約 11x19）へ刷新
+ *   - 全50面の固定パワーアップパネル割り当て（全8種・初代公式一致）および全50面の敵編成・ソフトブロック密度テーブルを実装
+ *   - 5面ごと（5/10/15/20/25/30/35/39/44/49面クリア後）の全10箇所・30秒完全無敵ボーナス面定義（バロム〜ポンタン）を実装
+ *   - Math.imul ベースの決定論的 LCG による盤面生成 generateStageLayout() を実装（スタート6マス安全保証・上半分優先の扉配置・マンハッタン距離5以上の敵安全スポーン・マルチ4隅L字安全保証）
+ *   - グリッド⇔ワールド座標変換純粋関数および Stage B マルチ同期用 209bit ソフトブロック圧縮／復元ヘルパーを実装
+ *
+ * Tier 1 基盤モジュール：全50面＋ボーナス面の静的定義・決定論的縦型盤面生成・グリッド座標ヘルパー
+ */
+
+import {
+  GRID_COLS,
+  SOLO_GRID_ROWS,
+  MULTI_GRID_ROWS,
+  TILE_SIZE,
+  CELL_TYPE,
+  ITEM_TYPES,
+  ENEMY_TYPES,
+  TOTAL_STAGES,
+  BONUS_AFTER_STAGES,
+  STAGE_TIME_LIMIT_SEC,
+  BONUS_STAGE_TIME_SEC,
+  clamp,
+  safeFinite
+} from './constants.js?v=1';
+
+/* ============================================================================
+ * 1. 決定論的疑似乱数生成器（Math.imul 厳密32bit LCG：第10章 10.1準拠）
+ * ========================================================================== */
+
+/**
+ * シード値とステージ番号から全端末で100%一致する乱数列生成器を生成
+ * @param {number} baseSeed
+ * @param {number} saltA
+ * @param {number} saltB
+ * @returns {() => number} 0.0 以上 1.0 未満の浮動小数点数
+ */
+export function createDeterministicPRNG(baseSeed, saltA = 1, saltB = 1) {
+  let s = (
+    (Math.floor(safeFinite(baseSeed, 12345678)) >>> 0) ^
+    Math.imul(Math.floor(safeFinite(saltA, 1)), 73856093) ^
+    Math.imul(Math.floor(safeFinite(saltB, 1)), 19349663)
+  ) >>> 0;
+  if (s === 0) s = 12345678;
+  return function nextRand() {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+/* ============================================================================
+ * 2. グリッド ⇔ 3D ワールド座標変換ヘルパー（純粋関数・ゼロアロケーション）
+ * ========================================================================== */
+
+/**
+ * 列インデックス (0..cols-1) をワールド X 座標へ変換
+ * @param {number} col
+ * @param {number} [cols=GRID_COLS]
+ * @returns {number}
+ */
+export function gridToWorldX(col, cols = GRID_COLS) {
+  return (safeFinite(col, 0) - (cols - 1) * 0.5) * TILE_SIZE;
+}
+
+/**
+ * 行インデックス (0..rows-1) をワールド Z 座標へ変換（row=0 が画面上端・奥側 -Z）
+ * @param {number} row
+ * @param {number} [rows=SOLO_GRID_ROWS]
+ * @returns {number}
+ */
+export function gridToWorldZ(row, rows = SOLO_GRID_ROWS) {
+  return (safeFinite(row, 0) - (rows - 1) * 0.5) * TILE_SIZE;
+}
+
+/**
+ * ワールド X 座標を最寄り列インデックスへ逆変換
+ * @param {number} wx
+ * @param {number} [cols=GRID_COLS]
+ * @returns {number}
+ */
+export function worldToGridCol(wx, cols = GRID_COLS) {
+  return clamp(Math.round(safeFinite(wx, 0) / TILE_SIZE + (cols - 1) * 0.5), 0, cols - 1);
+}
+
+/**
+ * ワールド Z 座標を最寄り行インデックスへ逆変換
+ * @param {number} wz
+ * @param {number} [rows=SOLO_GRID_ROWS]
+ * @returns {number}
+ */
+export function worldToGridRow(wz, rows = SOLO_GRID_ROWS) {
+  return clamp(Math.round(safeFinite(wz, 0) / TILE_SIZE + (rows - 1) * 0.5), 0, rows - 1);
+}
+
+/**
+ * 2次元グリッド座標を1次元 Uint8Array インデックスへ変換
+ * @param {number} col
+ * @param {number} row
+ * @param {number} [cols=GRID_COLS]
+ * @returns {number}
+ */
+export function gridIndex(col, row, cols = GRID_COLS) {
+  return row * cols + col;
+}
+
+/**
+ * 指定マスが固定ハードウォール（外周壁または内側格子柱）かを純粋判定
+ * @param {number} col
+ * @param {number} row
+ * @param {number} [cols=GRID_COLS]
+ * @param {number} [rows=SOLO_GRID_ROWS]
+ * @returns {boolean}
+ */
+export function isHardWallCell(col, row, cols = GRID_COLS, rows = SOLO_GRID_ROWS) {
+  if (col <= 0 || col >= cols - 1 || row <= 0 || row >= rows - 1) return true;
+  return (col % 2 === 0) && (row % 2 === 0);
+}
+
+/* ============================================================================
+ * 3. 初代ボンバーマン忠実：全50面固定アイテム ＆ 敵編成テーブル
+ * ========================================================================== */
+
+const I = ITEM_TYPES;
+const E = ENEMY_TYPES;
+
+/**
+ * 初代FC版準拠：ステージ 1〜50（インデックス 0〜49）の固定パワーアップパネル一覧
+ * - 火力(5面): 1, 7, 15, 27, 38
+ * - 爆弾(10面): 2, 5, 6, 11, 12, 17, 19, 23, 28, 32
+ * - リモコン(12面): 3, 8, 13, 20, 22, 24, 29, 33, 37, 41, 44, 48
+ * - スピード(1面): 4
+ * - 爆弾通過(8面): 9, 14, 18, 21, 25, 35, 43, 47
+ * - 壁通過(6面): 10, 16, 31, 39, 42, 46
+ * - パーフェクト(5面): 26, 34, 40, 45, 50
+ * - ファイヤーマン(3面): 30, 36, 49
+ */
+export const STAGE_FIXED_ITEMS = Object.freeze([
+  I.FIRE,     I.BOMB,     I.REMOTE,   I.SPEED,    I.BOMB,      // 1..5
+  I.BOMB,     I.FIRE,     I.REMOTE,   I.BOMBPASS, I.WALLPASS,  // 6..10
+  I.BOMB,     I.BOMB,     I.REMOTE,   I.BOMBPASS, I.FIRE,      // 11..15
+  I.WALLPASS, I.BOMB,     I.BOMBPASS, I.BOMB,     I.REMOTE,    // 16..20
+  I.BOMBPASS, I.REMOTE,   I.BOMB,     I.REMOTE,   I.BOMBPASS,  // 21..25
+  I.PERFECT,  I.FIRE,     I.BOMB,     I.REMOTE,   I.FIREMAN,   // 26..30
+  I.WALLPASS, I.BOMB,     I.REMOTE,   I.PERFECT,  I.BOMBPASS,  // 31..35
+  I.FIREMAN,  I.REMOTE,   I.FIRE,     I.WALLPASS, I.PERFECT,   // 36..40
+  I.REMOTE,   I.WALLPASS, I.BOMBPASS, I.REMOTE,   I.PERFECT,   // 41..45
+  I.WALLPASS, I.BOMBPASS, I.REMOTE,   I.FIREMAN,  I.PERFECT    // 46..50
+]);
+
+/**
+ * ステージ1〜50の敵編成テーブル（初代FC版の段階的構成に忠実準拠）
+ * 各エントリは [enemyType, count] ペア配列
+ */
+const STAGE_ENEMY_ROSTER = Object.freeze([
+  [[E.BALLOM, 6]],                                                               // 1
+  [[E.BALLOM, 3], [E.ONEAL, 3]],                                                 // 2
+  [[E.BALLOM, 2], [E.ONEAL, 2], [E.DAHL, 2]],                                    // 3
+  [[E.BALLOM, 1], [E.ONEAL, 1], [E.DAHL, 2], [E.MINVO, 2]],                      // 4
+  [[E.ONEAL, 4], [E.DAHL, 3]],                                                   // 5
+  [[E.ONEAL, 2], [E.DAHL, 3], [E.MINVO, 2]],                                     // 6
+  [[E.ONEAL, 2], [E.DAHL, 3], [E.OVAPE, 2]],                                     // 7
+  [[E.ONEAL, 1], [E.DAHL, 2], [E.MINVO, 4]],                                     // 8
+  [[E.ONEAL, 1], [E.DAHL, 1], [E.MINVO, 4], [E.KONDORIA, 1]],                    // 9
+  [[E.ONEAL, 1], [E.DAHL, 1], [E.MINVO, 1], [E.KONDORIA, 1], [E.OVAPE, 3]],      // 10
+  [[E.ONEAL, 1], [E.DAHL, 2], [E.MINVO, 3], [E.KONDORIA, 1], [E.OVAPE, 1]],      // 11
+  [[E.ONEAL, 1], [E.DAHL, 1], [E.MINVO, 1], [E.KONDORIA, 1], [E.OVAPE, 4]],      // 12
+  [[E.DAHL, 3], [E.MINVO, 3], [E.KONDORIA, 3]],                                  // 13
+  [[E.OVAPE, 7], [E.PASS, 1]],                                                   // 14
+  [[E.DAHL, 1], [E.MINVO, 3], [E.KONDORIA, 3], [E.PASS, 1]],                     // 15
+  [[E.MINVO, 3], [E.KONDORIA, 4], [E.PASS, 1]],                                  // 16
+  [[E.DAHL, 5], [E.KONDORIA, 2], [E.PASS, 1]],                                   // 17
+  [[E.BALLOM, 3], [E.ONEAL, 3], [E.PASS, 2]],                                    // 18
+  [[E.BALLOM, 1], [E.ONEAL, 1], [E.DAHL, 3], [E.OVAPE, 1], [E.PASS, 2]],         // 19
+  [[E.ONEAL, 1], [E.DAHL, 1], [E.MINVO, 1], [E.KONDORIA, 2], [E.OVAPE, 1], [E.PASS, 2]], // 20
+  [[E.KONDORIA, 4], [E.OVAPE, 3], [E.PASS, 2]],                                  // 21
+  [[E.DAHL, 4], [E.MINVO, 3], [E.KONDORIA, 1], [E.PASS, 1]],                     // 22
+  [[E.DAHL, 2], [E.MINVO, 2], [E.KONDORIA, 2], [E.OVAPE, 2], [E.PASS, 1]],       // 23
+  [[E.DAHL, 1], [E.MINVO, 1], [E.KONDORIA, 4], [E.OVAPE, 2], [E.PASS, 1]],       // 24
+  [[E.ONEAL, 2], [E.DAHL, 1], [E.MINVO, 1], [E.KONDORIA, 2], [E.OVAPE, 2], [E.PASS, 1]], // 25
+  [[E.BALLOM, 1], [E.ONEAL, 1], [E.DAHL, 1], [E.MINVO, 1], [E.KONDORIA, 2], [E.OVAPE, 1], [E.PASS, 1]], // 26
+  [[E.BALLOM, 1], [E.ONEAL, 1], [E.KONDORIA, 5], [E.OVAPE, 1], [E.PASS, 1]],     // 27
+  [[E.ONEAL, 1], [E.DAHL, 3], [E.MINVO, 3], [E.KONDORIA, 1], [E.PASS, 1]],       // 28
+  [[E.KONDORIA, 2], [E.OVAPE, 5], [E.PASS, 2]],                                  // 29
+  [[E.DAHL, 3], [E.MINVO, 2], [E.KONDORIA, 2], [E.OVAPE, 1], [E.PASS, 1]],       // 30
+  [[E.ONEAL, 2], [E.DAHL, 2], [E.MINVO, 2], [E.KONDORIA, 2], [E.OVAPE, 2]],      // 31
+  [[E.ONEAL, 1], [E.DAHL, 1], [E.MINVO, 3], [E.KONDORIA, 4], [E.PASS, 1]],       // 32
+  [[E.DAHL, 2], [E.MINVO, 2], [E.KONDORIA, 3], [E.OVAPE, 1], [E.PASS, 2]],       // 33
+  [[E.DAHL, 2], [E.MINVO, 3], [E.KONDORIA, 3], [E.PASS, 2]],                     // 34
+  [[E.DAHL, 2], [E.MINVO, 1], [E.KONDORIA, 3], [E.OVAPE, 1], [E.PASS, 2]],       // 35
+  [[E.DAHL, 2], [E.MINVO, 2], [E.KONDORIA, 3], [E.PASS, 3]],                     // 36
+  [[E.DAHL, 2], [E.MINVO, 1], [E.KONDORIA, 3], [E.OVAPE, 1], [E.PASS, 3]],       // 37
+  [[E.DAHL, 2], [E.MINVO, 2], [E.KONDORIA, 3], [E.PASS, 3]],                     // 38
+  [[E.DAHL, 1], [E.MINVO, 1], [E.KONDORIA, 2], [E.OVAPE, 2], [E.PASS, 4]],       // 39
+  [[E.DAHL, 1], [E.MINVO, 2], [E.KONDORIA, 3], [E.PASS, 4]],                     // 40
+  [[E.DAHL, 1], [E.MINVO, 2], [E.KONDORIA, 3], [E.OVAPE, 1], [E.PASS, 3]],       // 41
+  [[E.MINVO, 1], [E.KONDORIA, 4], [E.OVAPE, 1], [E.PASS, 4]],                    // 42
+  [[E.MINVO, 1], [E.KONDORIA, 3], [E.OVAPE, 2], [E.PASS, 4]],                    // 43
+  [[E.MINVO, 1], [E.KONDORIA, 3], [E.OVAPE, 2], [E.PASS, 4]],                    // 44
+  [[E.KONDORIA, 4], [E.OVAPE, 2], [E.PASS, 4]],                                  // 45
+  [[E.KONDORIA, 4], [E.OVAPE, 2], [E.PASS, 4]],                                  // 46
+  [[E.KONDORIA, 4], [E.OVAPE, 2], [E.PASS, 4]],                                  // 47
+  [[E.KONDORIA, 4], [E.OVAPE, 1], [E.PASS, 4], [E.PONTAN, 1]],                   // 48
+  [[E.KONDORIA, 3], [E.OVAPE, 2], [E.PASS, 4], [E.PONTAN, 1]],                   // 49
+  [[E.KONDORIA, 1], [E.OVAPE, 2], [E.PASS, 2], [E.PONTAN, 5]]                    // 50
+]);
+
+/** 10面ごとのテーマ背景＆床色パレット（見やすさ最優先の暗色フロア基調） */
+const STAGE_THEMES = Object.freeze([
+  Object.freeze({ name: 'GREEN FIELD',   bgHex: 0x0b1a16, floorA: 0x164e3f, floorB: 0x134436, wallHex: 0x64748b, brickHex: 0xb45309 }), // 1..10
+  Object.freeze({ name: 'BLUE FACTORY',  bgHex: 0x0c1629, floorA: 0x1e3a5f, floorB: 0x172f4f, wallHex: 0x70849c, brickHex: 0xc2410c }), // 11..20
+  Object.freeze({ name: 'AMBER RUINS',   bgHex: 0x1c140d, floorA: 0x452c17, floorB: 0x3b2412, wallHex: 0x78716c, brickHex: 0xa16207 }), // 21..30
+  Object.freeze({ name: 'PURPLE CRYPT',  bgHex: 0x171029, floorA: 0x2e1f54, floorB: 0x251845, wallHex: 0x7c7296, brickHex: 0x9d174d }), // 31..40
+  Object.freeze({ name: 'CRIMSON CORE',  bgHex: 0x220d14, floorA: 0x4c1727, floorB: 0x3e1220, wallHex: 0x806a72, brickHex: 0xb91c1c })  // 41..50
+]);
+
+/** ボーナス面専用テーマ（明るく高揚感のあるロイヤルパープル×ゴールド） */
+const BONUS_THEME = Object.freeze({
+  name: 'BONUS STAGE',
+  bgHex: 0x1a1033,
+  floorA: 0x312e81,
+  floorB: 0x27246b,
+  wallHex: 0x94a3b8,
+  brickHex: 0xd97706
+});
+
+/* ============================================================================
+ * 4. ボーナス面定義（5/10/15/20/25/30/35/39/44/49面クリア後の10箇所・全8種）
+ * ========================================================================== */
+
+export const BONUS_STAGE_DEFS = Object.freeze([
+  Object.freeze({ afterStage:  5, enemyType: E.BALLOM,   maxAlive: 8, title: 'BONUS B05 · BALLOM'   }),
+  Object.freeze({ afterStage: 10, enemyType: E.ONEAL,    maxAlive: 8, title: 'BONUS B10 · ONEAL'    }),
+  Object.freeze({ afterStage: 15, enemyType: E.DAHL,     maxAlive: 8, title: 'BONUS B15 · DAHL'     }),
+  Object.freeze({ afterStage: 20, enemyType: E.MINVO,    maxAlive: 8, title: 'BONUS B20 · MINVO'    }),
+  Object.freeze({ afterStage: 25, enemyType: E.KONDORIA, maxAlive: 8, title: 'BONUS B25 · KONDORIA' }),
+  Object.freeze({ afterStage: 30, enemyType: E.OVAPE,    maxAlive: 8, title: 'BONUS B30 · OVAPE'    }),
+  Object.freeze({ afterStage: 35, enemyType: E.PASS,     maxAlive: 8, title: 'BONUS B35 · PASS'     }),
+  Object.freeze({ afterStage: 39, enemyType: E.PONTAN,   maxAlive: 8, title: 'BONUS B39 · PONTAN'   }),
+  Object.freeze({ afterStage: 44, enemyType: E.PONTAN,   maxAlive: 8, title: 'BONUS B44 · PONTAN'   }),
+  Object.freeze({ afterStage: 49, enemyType: E.PONTAN,   maxAlive: 8, title: 'BONUS B49 · PONTAN'   })
+]);
+
+/**
+ * 指定ステージ番号（1..50）クリア後にボーナス面が存在するか判定し、あれば定義を返す
+ * @param {number} clearedStageNum 1..50
+ * @returns {object|null}
+ */
+export function getBonusStageAfter(clearedStageNum) {
+  const num = Math.floor(safeFinite(clearedStageNum, 0));
+  if (!BONUS_AFTER_STAGES.includes(num)) return null;
+  for (let i = 0; i < BONUS_STAGE_DEFS.length; i++) {
+    if (BONUS_STAGE_DEFS[i].afterStage === num) {
+      return BONUS_STAGE_DEFS[i];
+    }
+  }
+  return null;
+}
+
+/**
+ * ステージ番号（1..50）から通常ステージ定義オブジェクトを取得
+ * @param {number} stageNum 1..50
+ * @returns {object}
+ */
+export function getStageDef(stageNum) {
+  const safeNum = clamp(Math.floor(safeFinite(stageNum, 1)), 1, TOTAL_STAGES);
+  const idx = safeNum - 1;
+  const themeIdx = clamp(Math.floor(idx / 10), 0, STAGE_THEMES.length - 1);
+  const brickDensity = clamp(0.38 + (idx / Math.max(1, TOTAL_STAGES - 1)) * 0.18, 0.36, 0.58);
+
+  return Object.freeze({
+    stageNum: safeNum,
+    isBonus: false,
+    code: `ST ${String(safeNum).padStart(2, '0')}`,
+    title: `STAGE ${safeNum}`,
+    itemType: STAGE_FIXED_ITEMS[idx] || I.FIRE,
+    enemies: STAGE_ENEMY_ROSTER[idx] || STAGE_ENEMY_ROSTER[0],
+    brickDensity,
+    timeLimitSec: STAGE_TIME_LIMIT_SEC,
+    theme: STAGE_THEMES[themeIdx]
+  });
+}
+
+/**
+ * ボーナス面用のステージ定義オブジェクトを構築（デバッグ選択＆通常クリア遷移共通）
+ * @param {number} afterStageNum 5,10,15,20,25,30,35,39,44,49 のいずれか
+ * @returns {object}
+ */
+export function getBonusStageDef(afterStageNum) {
+  const found = getBonusStageAfter(afterStageNum) || BONUS_STAGE_DEFS[0];
+  return Object.freeze({
+    stageNum: found.afterStage,
+    afterStage: found.afterStage,
+    isBonus: true,
+    code: `BONUS ${String(found.afterStage).padStart(2, '0')}`,
+    title: found.title,
+    itemType: null,
+    bonusEnemyType: found.enemyType,
+    bonusMaxAlive: found.maxAlive,
+    enemies: Object.freeze([Object.freeze([found.enemyType, found.maxAlive])]),
+    brickDensity: 0,
+    timeLimitSec: BONUS_STAGE_TIME_SEC,
+    theme: BONUS_THEME
+  });
+}
+
+/* ============================================================================
+ * 5. 安全スタート領域 ＆ 決定論的縦型盤面生成（generateStageLayout）
+ * ========================================================================== */
+
+/**
+ * ソロプレイ用 6マス安全領域判定（下部左端 (1, rows-2) から柱 (2, rows-3) を回り込める6マス保証）
+ * 開幕1手目で火力1〜5の全条件において回避不能な詰みを 0% 化
+ * @param {number} col
+ * @param {number} row
+ * @param {number} rows
+ * @returns {boolean}
+ */
+function isSoloSafeStartCell(col, row, rows) {
+  const startRow = rows - 2;
+  if (row === startRow && (col === 1 || col === 2 || col === 3)) return true;
+  if (row === startRow - 1 && (col === 1 || col === 3)) return true;
+  if (row === startRow - 2 && col === 1) return true;
+  return false;
+}
+
+/**
+ * マルチプレイ用 4隅 L字3マス安全領域判定（Stage B 拡張対応）
+ * @param {number} col
+ * @param {number} row
+ * @param {number} cols
+ * @param {number} rows
+ * @returns {boolean}
+ */
+function isMultiSafeStartCell(col, row, cols, rows) {
+  const maxC = cols - 2;
+  const maxR = rows - 2;
+  // 左下 (Slot 0)
+  if ((col === 1 && row === maxR) || (col === 2 && row === maxR) || (col === 1 && row === maxR - 1)) return true;
+  // 右下 (Slot 1)
+  if ((col === maxC && row === maxR) || (col === maxC - 1 && row === maxR) || (col === maxC && row === maxR - 1)) return true;
+  // 左上 (Slot 2)
+  if ((col === 1 && row === 1) || (col === 2 && row === 1) || (col === 1 && row === 2)) return true;
+  // 右上 (Slot 3)
+  if ((col === maxC && row === 1) || (col === maxC - 1 && row === 1) || (col === maxC && row === 2)) return true;
+  return false;
+}
+
+/**
+ * 決定論的 PRNG を用いて Fisher-Yates シャッフル（インプレース）
+ * @template T
+ * @param {T[]} arr
+ * @param {() => number} rand
+ */
+function shuffleWithPRNG(arr, rand) {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+}
+
+/**
+ * ソロ／マルチ／ボーナス面の盤面レイアウトを決定論的に一括生成する
+ * @param {{
+ *   mode?: 'solo'|'multi',
+ *   stageNum?: number,
+ *   isBonus?: boolean,
+ *   worldSeed?: number,
+ *   loopNum?: number
+ * }} options
+ * @returns {{
+ *   mode: 'solo'|'multi',
+ *   cols: number,
+ *   rows: number,
+ *   stageDef: object,
+ *   seed: number,
+ *   grid: Uint8Array,
+ *   playerSpawns: Array<{slot: number, col: number, row: number}>,
+ *   door: {col: number, row: number}|null,
+ *   hiddenItems: Array<{col: number, row: number, type: string}>,
+ *   enemySpawns: Array<{type: string, col: number, row: number}>
+ * }}
+ */
+export function generateStageLayout(options = {}) {
+  const mode = options.mode === 'multi' ? 'multi' : 'solo';
+  const isBonus = mode === 'solo' && Boolean(options.isBonus);
+  const stageNum = clamp(Math.floor(safeFinite(options.stageNum, 1)), 1, TOTAL_STAGES);
+  const loopNum = Math.max(1, Math.floor(safeFinite(options.loopNum, 1)));
+  const seed = Math.floor(safeFinite(options.worldSeed, 12345678)) >>> 0;
+
+  const cols = GRID_COLS;
+  const rows = mode === 'multi' ? MULTI_GRID_ROWS : SOLO_GRID_ROWS;
+  const stageDef = isBonus ? getBonusStageDef(stageNum) : getStageDef(stageNum);
+
+  const rand = createDeterministicPRNG(seed, stageNum + (isBonus ? 100 : 0), loopNum + (mode === 'multi' ? 50 : 0));
+  const grid = new Uint8Array(cols * rows);
+
+  // 1) 外壁・格子柱ハードウォール配置 ＆ 候補マス収集
+  const brickCandidates = [];
+  const emptyCells = [];
+
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const idx = r * cols + c;
+      if (isHardWallCell(c, r, cols, rows)) {
+        grid[idx] = CELL_TYPE.HARD_WALL;
+        continue;
+      }
+
+      const isSafe = mode === 'multi'
+        ? isMultiSafeStartCell(c, r, cols, rows)
+        : isSoloSafeStartCell(c, r, rows);
+
+      if (isSafe) {
+        grid[idx] = CELL_TYPE.EMPTY;
+      } else {
+        brickCandidates.push({ col: c, row: r, idx });
+      }
+    }
+  }
+
+  // 2) ソフトブロック（破壊可能レンガ）配置
+  const placedBricks = [];
+  if (!isBonus) {
+    const density = mode === 'multi' ? 0.56 : stageDef.brickDensity;
+    shuffleWithPRNG(brickCandidates, rand);
+    const minBricks = mode === 'multi' ? 16 : 6;
+    const targetBricks = Math.max(minBricks, Math.round(brickCandidates.length * density));
+
+    for (let i = 0; i < brickCandidates.length; i++) {
+      const cell = brickCandidates[i];
+      if (i < targetBricks) {
+        grid[cell.idx] = CELL_TYPE.SOFT_BRICK;
+        placedBricks.push(cell);
+      } else {
+        grid[cell.idx] = CELL_TYPE.EMPTY;
+        emptyCells.push(cell);
+      }
+    }
+  } else {
+    // ボーナス面：ソフトブロック 0 個、全非柱マスが通行可能
+    for (let i = 0; i < brickCandidates.length; i++) {
+      const cell = brickCandidates[i];
+      grid[cell.idx] = CELL_TYPE.EMPTY;
+      emptyCells.push(cell);
+    }
+  }
+
+  // 3) プレイヤー初期スポーン座標
+  const playerSpawns = mode === 'multi'
+    ? [
+        { slot: 0, col: 1,        row: rows - 2 },
+        { slot: 1, col: cols - 2, row: rows - 2 },
+        { slot: 2, col: 1,        row: 1 },
+        { slot: 3, col: cols - 2, row: 1 }
+      ]
+    : [
+        { slot: 0, col: 1, row: rows - 2 }
+      ];
+
+  // 4) 出口の扉 ＆ 隠しアイテム配置
+  let door = null;
+  const hiddenItems = [];
+
+  if (!isBonus && placedBricks.length >= 2) {
+    if (mode === 'solo') {
+      // ソロ：縦スクロールの上へ進むワクワク感を出すため、扉は上半分（row <= rows * 0.55）から優先選出
+      const upperCutoff = Math.floor(rows * 0.55);
+      const upperBricks = placedBricks.filter((b) => b.row <= upperCutoff);
+      const doorPool = upperBricks.length > 0 ? upperBricks : placedBricks;
+      const doorCell = doorPool[Math.floor(rand() * doorPool.length)];
+      door = { col: doorCell.col, row: doorCell.row };
+
+      // 扉以外のレンガからステージ固定アイテム1個を隠す
+      const itemPool = placedBricks.filter((b) => b.idx !== doorCell.idx);
+      if (itemPool.length > 0 && stageDef.itemType) {
+        const itemCell = itemPool[Math.floor(rand() * itemPool.length)];
+        hiddenItems.push({ col: itemCell.col, row: itemCell.row, type: stageDef.itemType });
+      }
+    } else {
+      // マルチ（Stage B 予約）：扉なし、火力/爆弾/スピード/リモコン等を均等バランスで10個隠す
+      const multiItemBag = [
+        I.FIRE, I.FIRE, I.FIRE,
+        I.BOMB, I.BOMB, I.BOMB,
+        I.SPEED, I.SPEED,
+        I.REMOTE, I.BOMBPASS
+      ];
+      const shuffledBricks = placedBricks.slice();
+      shuffleWithPRNG(shuffledBricks, rand);
+      const count = Math.min(multiItemBag.length, shuffledBricks.length);
+      for (let i = 0; i < count; i++) {
+        hiddenItems.push({
+          col: shuffledBricks[i].col,
+          row: shuffledBricks[i].row,
+          type: multiItemBag[i]
+        });
+      }
+    }
+  }
+
+  // 5) 敵キャラクター初期スポーン配置（全プレイヤースポーンから十分離れた空きマスを選出）
+  const enemySpawns = [];
+  const roster = mode === 'multi'
+    ? [[E.BALLOM, 3], [E.ONEAL, 2], [E.DAHL, 2], [E.MINVO, 1]]
+    : stageDef.enemies;
+
+  const flatEnemyTypes = [];
+  for (let i = 0; i < roster.length; i++) {
+    const [eType, count] = roster[i];
+    for (let k = 0; k < count; k++) {
+      flatEnemyTypes.push(eType);
+    }
+  }
+
+  const distToNearestPlayer = (c, r) => {
+    let best = Infinity;
+    for (let p = 0; p < playerSpawns.length; p++) {
+      const d = Math.abs(c - playerSpawns[p].col) + Math.abs(r - playerSpawns[p].row);
+      if (d < best) best = d;
+    }
+    return best;
+  };
+
+  shuffleWithPRNG(emptyCells, rand);
+  const usedCellIdx = new Set();
+
+  // 距離閾値を段階緩和（5 → 4 → 3 → 2）して必ず全敵を安全配置
+  const pickSpawnCell = () => {
+    const thresholds = [5, 4, 3, 2];
+    for (let t = 0; t < thresholds.length; t++) {
+      const minD = thresholds[t];
+      for (let i = 0; i < emptyCells.length; i++) {
+        const cell = emptyCells[i];
+        if (usedCellIdx.has(cell.idx)) continue;
+        if (distToNearestPlayer(cell.col, cell.row) >= minD) {
+          usedCellIdx.add(cell.idx);
+          return cell;
+        }
+      }
+    }
+    // 極端な高密度時は未使用空きマスから選定
+    for (let i = 0; i < emptyCells.length; i++) {
+      const cell = emptyCells[i];
+      if (!usedCellIdx.has(cell.idx)) {
+        usedCellIdx.add(cell.idx);
+        return cell;
+      }
+    }
+    return emptyCells[0] || { col: cols - 2, row: 1 };
+  };
+
+  for (let i = 0; i < flatEnemyTypes.length; i++) {
+    const cell = pickSpawnCell();
+    enemySpawns.push({
+      type: flatEnemyTypes[i],
+      col: cell.col,
+      row: cell.row
+    });
+  }
+
+  return {
+    mode,
+    cols,
+    rows,
+    stageDef,
+    seed,
+    grid,
+    playerSpawns,
+    door,
+    hiddenItems,
+    enemySpawns
+  };
+}
+
+/* ============================================================================
+ * 6. 209bit 盤面ソフトブロック圧縮・復元ヘルパー（Stage B Late Join 同期用）
+ * ========================================================================== */
+
+/**
+ * 盤面上の非ハードウォール全マスのソフトブロック存在状態を 32bit 整数配列へ圧縮
+ * （11x19 盤面で最大 121bit = Uint32×4、11x25 盤面で最大 163bit = Uint32×6）
+ * @param {Uint8Array} grid
+ * @param {number} cols
+ * @param {number} rows
+ * @returns {number[]}
+ */
+export function packSoftBricksToBitMask(grid, cols, rows) {
+  const words = [];
+  let bitPos = 0;
+  let currentWord = 0;
+
+  for (let r = 1; r < rows - 1; r++) {
+    for (let c = 1; c < cols - 1; c++) {
+      if (isHardWallCell(c, r, cols, rows)) continue;
+      if (grid[r * cols + c] === CELL_TYPE.SOFT_BRICK) {
+        currentWord |= (1 << (bitPos & 31));
+      }
+      bitPos++;
+      if ((bitPos & 31) === 0) {
+        words.push(currentWord >>> 0);
+        currentWord = 0;
+      }
+    }
+  }
+  if ((bitPos & 31) !== 0) {
+    words.push(currentWord >>> 0);
+  }
+  return words;
+}
+
+/**
+ * 圧縮された 32bit ビットマスク配列から盤面のソフトブロック状態を一括復元（インプレース）
+ * @param {Uint8Array} grid
+ * @param {number} cols
+ * @param {number} rows
+ * @param {number[]} words
+ */
+export function unpackSoftBricksFromBitMask(grid, cols, rows, words) {
+  if (!grid || !Array.isArray(words)) return;
+  let bitPos = 0;
+
+  for (let r = 1; r < rows - 1; r++) {
+    for (let c = 1; c < cols - 1; c++) {
+      if (isHardWallCell(c, r, cols, rows)) continue;
+      const wordIdx = bitPos >>> 5;
+      const mask = 1 << (bitPos & 31);
+      const hasBrick = wordIdx < words.length && ((words[wordIdx] & mask) !== 0);
+      grid[r * cols + c] = hasBrick ? CELL_TYPE.SOFT_BRICK : CELL_TYPE.EMPTY;
+      bitPos++;
+    }
+  }
+}

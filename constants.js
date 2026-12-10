@@ -1,0 +1,609 @@
+/**
+ * constants.js
+ * @version v2.0 (Vertical Bomberman Core Constants, 4-Color Robot Palette, Classic 8 Items/Enemies & Debug Config - Phase 1)
+ * @changes
+ *   - 公開ベースURLを https://norion3.github.io/bom/ へ変更し、robo_model.glb 参照・デバッグ有効フラグ（ENABLE_DEBUG_TOOLS = true）・製作者内部UID（アプリB抽出）を定義
+ *   - 縦型スクロールボンバーマン用グリッド寸法（ソロ 11x25 / マルチ予約 11x19）・仰角68度カメラ・60fps描画上限（12.0ms）・プール上限（粒子96/爆風64/爆弾24）を定義
+ *   - 無改造ロボット（scale = 0.22）用4色パレット（白/赤/青/緑）、移動・角補正（0.40u）・爆弾脱出（0.83u）・導火線（2.60s）・0.05sドミノ誘爆・掘り出し保護（0.55s）定数を定義
+ *   - 初代ボンバーマン忠実のパワーアップパネル8種（永続3種/一時5種）・敵キャラクター8種（バロム〜ポンタン）・連鎖同時撃破倍率（x1〜x8）・200秒制限/30秒ボーナス面・チャット定型文8種を定義
+ *   - 既存の PlatformDetector / SafeStorage / escapeHTML / truncateEmojiSafe / formatScore / safeFinite / clamp / lerp / round1 / round2 を完全継承
+ *
+ * Tier 1 基盤モジュール：アプリケーション全体で共有する不変定数・環境判定・安全ユーティリティ
+ */
+
+/* ============================================================================
+ * 1. 配信・キャッシュ統一・デバッグ遮断・製作者UID定数
+ * ========================================================================== */
+
+/** ESModule の ?v= クエリ統一バージョン（全モジュールで必ず同一値を使用） */
+export const MODULE_VERSION = '1';
+
+/** GitHub Pages 公開ベースURL（完全絶対URL・末尾スラッシュ必須） */
+export const ASSET_BASE_URL = 'https://norion3.github.io/bom/';
+
+/** 3Dロボットモデル GLTF URL（無改造ロボをそのまま使用・ルート直下配置） */
+export const ROBOT_GLTF_URL = `${ASSET_BASE_URL}robo_model.glb?v=${MODULE_VERSION}`;
+
+/** デバッグ機能の3層遮断フラグ（開発検証中は true、本番公開前に false へ切替） */
+export const ENABLE_DEBUG_TOOLS = true;
+
+/** GRAVITY公式製作者 内部 user_id 定数（slme://internal 遷移専用・アプリB資産継承） */
+export const CREATOR_MAIN_INTERNAL_UID = '1540889251';
+export const CREATOR_SUB_INTERNAL_UID = '1542253108';
+
+/* ============================================================================
+ * 2. 縦スクロール盤面・グリッド・カメラ・描画設定（iPhone縦画面 黄金比最適化）
+ * ========================================================================== */
+
+/** 1マスのワールド寸法（1.0 ユニット） */
+export const TILE_SIZE = 1.0;
+
+/** ソロプレイ用 縦長迷路サイズ（外壁含む 11列 × 25行、内壁 9×23） */
+export const GRID_COLS = 11;
+export const SOLO_GRID_ROWS = 25;
+
+/** マルチプレイ用 盤面行数予約（Stage B 拡張用 11列 × 19行） */
+export const MULTI_GRID_ROWS = 19;
+
+/** セル種別列挙（ゼロアロケーション Uint8Array 盤面表現） */
+export const CELL_TYPE = Object.freeze({
+  EMPTY: 0,
+  HARD_WALL: 1,
+  SOFT_BRICK: 2
+});
+
+/** 4方向移動・レイキャスト用基底ベクトル（上/下/左/右：上方向は -Z） */
+export const DIRS_4 = Object.freeze([
+  Object.freeze({ name: 'up',    dc:  0, dr: -1, rotY: Math.PI }),
+  Object.freeze({ name: 'down',  dc:  0, dr:  1, rotY: 0 }),
+  Object.freeze({ name: 'left',  dc: -1, dr:  0, rotY: -Math.PI * 0.5 }),
+  Object.freeze({ name: 'right', dc:  1, dr:  0, rotY:  Math.PI * 0.5 })
+]);
+
+/** 3Dカメラ設計定数（仰角 68度・下端基準手前外壁見切れ 0px・上方向先行注視） */
+export const CAMERA_FOV = 44;
+export const CAMERA_ELEVATION_DEG = 68;
+export const CAMERA_LEAD_Z = -1.8;
+
+/** Retina DPR 上限（3D WebGL 最大 2x 制限） */
+export const MAX_DPR = 2;
+
+/** 120Hz ProMotion 端末向け 60fps 上限描画アキュムレータ閾値（ms） */
+export const RENDER_MIN_INTERVAL_MS = 12.0;
+
+/** 事前確保 O(1) メッシュプール上限（全確保配列基準冪等クリア対象） */
+export const MAX_PARTICLES = 96;
+export const MAX_BLAST_POOL = 64;
+export const MAX_BOMB_POOL = 24;
+
+/* ============================================================================
+ * 3. ゲームループ・60Hz 固定タイムステップ定数
+ * ========================================================================== */
+
+export const FIXED_FPS = 60;
+export const FIXED_FRAME_MS = 1000 / FIXED_FPS;
+export const FIXED_DT = 1 / FIXED_FPS;
+
+/** 復帰時・スパイク時のフレームデルタ上限（33.33ms = 2フレーム分） */
+export const MAX_FRAME_DELTA_MS = FIXED_FRAME_MS * 2;
+
+/** 1固定フレームあたりの物理サブステップ数 */
+export const PHYSICS_SUBSTEPS = 2;
+
+/* ============================================================================
+ * 4. 4色ロボット設定・プレイヤー物理・アクション定数
+ * ========================================================================== */
+
+/** 最大プレイ人数（Stage A はスロット0のソロ専用、Stage B で最大4人対応） */
+export const MAX_PLAYERS = 4;
+
+/** 無改造 robo_model.glb の1マス最適化スケール（高さ 0.99u・1マス 1.0u 基準） */
+export const ROBOT_MODEL_SCALE = 0.22;
+
+/** 4色ロボットカラーパレット（白・赤・青・緑：3D装甲＆UI＆弾幕バッジ統一SSOT） */
+export const ROBOT_COLORS = Object.freeze([
+  Object.freeze({
+    id: 0,
+    key: 'white',
+    label: 'WHITE',
+    mainHex: 0xf1f5f9,
+    greyHex: 0x38bdf8,
+    emissiveHex: 0x0ea5e9,
+    css: '#38bdf8'
+  }),
+  Object.freeze({
+    id: 1,
+    key: 'red',
+    label: 'RED',
+    mainHex: 0xef4444,
+    greyHex: 0xfda4af,
+    emissiveHex: 0x991b1b,
+    css: '#f43f5e'
+  }),
+  Object.freeze({
+    id: 2,
+    key: 'blue',
+    label: 'BLUE',
+    mainHex: 0x3b82f6,
+    greyHex: 0x7dd3fc,
+    emissiveHex: 0x1e40af,
+    css: '#3b82f6'
+  }),
+  Object.freeze({
+    id: 3,
+    key: 'green',
+    label: 'GREEN',
+    mainHex: 0x22c55e,
+    greyHex: 0x86efac,
+    emissiveHex: 0x166534,
+    css: '#22c55e'
+  })
+]);
+
+/** CSS カラー配列（メニューカスタム＆弾幕バッジ用ショートカット） */
+export const ROBOT_COLOR_CSS = Object.freeze(ROBOT_COLORS.map((c) => c.css));
+
+/** プレイヤー残機・判定・移動速度定数 */
+export const PLAYER_INITIAL_LIVES = 3;
+export const PLAYER_MAX_LIVES = 9;
+export const PLAYER_RADIUS = 0.34;
+export const PLAYER_BASE_SPEED = 3.4;
+export const PLAYER_SPEED_UP_VALUE = 4.6;
+
+/** スマホ仮想ジョグ快適化：柱の角自動スライド補正幅・爆弾脱出境界 */
+export const CORNER_ASSIST_THRESHOLD = 0.40;
+export const BOMB_EXIT_THRESHOLD = 0.83;
+
+/** 無敵・パーフェクトマン持続時間（秒） */
+export const PLAYER_SPAWN_INVULN_SEC = 2.0;
+export const PERFECT_MAN_DURATION_SEC = 30.0;
+export const PERFECT_MAN_WARN_SEC = 5.0;
+
+/** 爆弾設置時の先行入力バッファ・クールダウン（秒） */
+export const BOMB_INPUT_BUFFER_SEC = 0.14;
+export const BOMB_PLACE_COOLDOWN_SEC = 0.12;
+
+/* ============================================================================
+ * 5. 爆弾・爆風・連鎖誘爆・扉誤爆保護定数（初代忠実＋快適化）
+ * ========================================================================== */
+
+export const BOMB_FUSE_SEC = 2.60;
+export const BOMB_WARN_SEC = 0.60;
+export const BOMB_CHAIN_DELAY_SEC = 0.05;
+export const BLAST_DURATION_SEC = 0.45;
+
+/** 掘り出し直後のアイテム・扉が同連鎖0.05s誘爆で誤爆されないための保護時間（秒） */
+export const REVEAL_PROTECT_SEC = 0.55;
+
+/** 扉誤爆時の敵出現クールダウン（秒）＆ 遅延稼ぎ封鎖用の1ステージ得点上限体数 */
+export const DOOR_BLAST_COOLDOWN_SEC = 3.0;
+export const DOOR_BLAST_SPAWN_COUNT = 8;
+export const DOOR_BONUS_ENEMY_SCORE_CAP = 10;
+
+/** 火力・爆弾所持数の上限下限（初代公式準拠） */
+export const FIRE_MIN = 1;
+export const FIRE_MAX = 5;
+export const BOMB_MIN = 1;
+export const BOMB_MAX = 10;
+
+/* ============================================================================
+ * 6. 初代ボンバーマン忠実：パワーアップパネル8種 ＆ 敵キャラクター8種定義
+ * ========================================================================== */
+
+export const ITEM_TYPES = Object.freeze({
+  FIRE: 'fire',
+  BOMB: 'bomb',
+  SPEED: 'speed',
+  REMOTE: 'remote',
+  WALLPASS: 'wallpass',
+  BOMBPASS: 'bombpass',
+  FIREMAN: 'fireman',
+  PERFECT: 'perfect'
+});
+
+/** 全8種パワーアップパネル定義（永続3種＝金枠四角台座／一時5種＝水色枠八角台座） */
+export const ITEM_META = Object.freeze({
+  [ITEM_TYPES.FIRE]: Object.freeze({
+    id: ITEM_TYPES.FIRE,
+    name: '火力UP',
+    shortLabel: 'FIRE UP!',
+    persistent: true,
+    pedestalKind: 'gold_square',
+    iconHex: 0xf97316,
+    accentHex: 0xfef08a,
+    score: 1000,
+    blastEnemy: 'oneal'
+  }),
+  [ITEM_TYPES.BOMB]: Object.freeze({
+    id: ITEM_TYPES.BOMB,
+    name: '爆弾UP',
+    shortLabel: 'BOMB UP!',
+    persistent: true,
+    pedestalKind: 'gold_square',
+    iconHex: 0x334155,
+    accentHex: 0x38bdf8,
+    score: 1000,
+    blastEnemy: 'ballom'
+  }),
+  [ITEM_TYPES.SPEED]: Object.freeze({
+    id: ITEM_TYPES.SPEED,
+    name: 'スピードUP',
+    shortLabel: 'SPEED UP!',
+    persistent: true,
+    pedestalKind: 'gold_square',
+    iconHex: 0x38bdf8,
+    accentHex: 0xfacc15,
+    score: 1000,
+    blastEnemy: 'dahl'
+  }),
+  [ITEM_TYPES.REMOTE]: Object.freeze({
+    id: ITEM_TYPES.REMOTE,
+    name: 'リモコン',
+    shortLabel: 'REMOTE!',
+    persistent: false,
+    pedestalKind: 'cyan_octagon',
+    iconHex: 0xef4444,
+    accentHex: 0xf8fafc,
+    score: 1000,
+    blastEnemy: 'kondoria'
+  }),
+  [ITEM_TYPES.WALLPASS]: Object.freeze({
+    id: ITEM_TYPES.WALLPASS,
+    name: '壁通過',
+    shortLabel: 'WALL PASS!',
+    persistent: false,
+    pedestalKind: 'cyan_octagon',
+    iconHex: 0xd97706,
+    accentHex: 0x67e8f9,
+    score: 1000,
+    blastEnemy: 'minvo'
+  }),
+  [ITEM_TYPES.BOMBPASS]: Object.freeze({
+    id: ITEM_TYPES.BOMBPASS,
+    name: '爆弾通過',
+    shortLabel: 'BOMB PASS!',
+    persistent: false,
+    pedestalKind: 'cyan_octagon',
+    iconHex: 0x475569,
+    accentHex: 0x34d399,
+    score: 1000,
+    blastEnemy: 'ovape'
+  }),
+  [ITEM_TYPES.FIREMAN]: Object.freeze({
+    id: ITEM_TYPES.FIREMAN,
+    name: 'ファイヤーマン',
+    shortLabel: 'FIRE MAN!',
+    persistent: false,
+    pedestalKind: 'cyan_octagon',
+    iconHex: 0xfb923c,
+    accentHex: 0xfef08a,
+    score: 1000,
+    blastEnemy: 'pass'
+  }),
+  [ITEM_TYPES.PERFECT]: Object.freeze({
+    id: ITEM_TYPES.PERFECT,
+    name: 'パーフェクト',
+    shortLabel: 'PERFECT!',
+    persistent: false,
+    pedestalKind: 'cyan_octagon',
+    iconHex: 0xfde047,
+    accentHex: 0xf472b6,
+    score: 1000,
+    blastEnemy: 'pontan'
+  })
+});
+
+export const ENEMY_TYPES = Object.freeze({
+  BALLOM: 'ballom',
+  ONEAL: 'oneal',
+  DAHL: 'dahl',
+  MINVO: 'minvo',
+  KONDORIA: 'kondoria',
+  OVAPE: 'ovape',
+  PASS: 'pass',
+  PONTAN: 'pontan'
+});
+
+/** 壁通過敵の通常浮遊Y・レンガ進入時リフトアップY（埋もれ防止） */
+export const ENEMY_BASE_FLOAT_Y = 0.16;
+export const ENEMY_WALL_LIFT_Y = 0.42;
+
+/** 全8種敵キャラクター定義（初代公式得点・行動AI＋既存かわいいマスコット造形ファミリー） */
+export const ENEMY_META = Object.freeze({
+  [ENEMY_TYPES.BALLOM]: Object.freeze({
+    id: ENEMY_TYPES.BALLOM,
+    name: 'バロム',
+    score: 100,
+    speed: 1.75,
+    wallPass: false,
+    chaseLevel: 0,
+    turnProb: 0.28,
+    visualFamily: 'walker',
+    bodyHex: 0xfb923c,
+    accentHex: 0xfed7aa,
+    scale: 0.88
+  }),
+  [ENEMY_TYPES.ONEAL]: Object.freeze({
+    id: ENEMY_TYPES.ONEAL,
+    name: 'オニール',
+    score: 200,
+    speed: 2.30,
+    wallPass: false,
+    chaseLevel: 1,
+    turnProb: 0.42,
+    visualFamily: 'walker',
+    bodyHex: 0x38bdf8,
+    accentHex: 0xbae6fd,
+    scale: 0.88
+  }),
+  [ENEMY_TYPES.DAHL]: Object.freeze({
+    id: ENEMY_TYPES.DAHL,
+    name: 'ダル',
+    score: 400,
+    speed: 2.80,
+    wallPass: false,
+    chaseLevel: 0,
+    turnProb: 0.12,
+    visualFamily: 'walker',
+    bodyHex: 0xf43f5e,
+    accentHex: 0xfecdd3,
+    scale: 0.88
+  }),
+  [ENEMY_TYPES.MINVO]: Object.freeze({
+    id: ENEMY_TYPES.MINVO,
+    name: 'ミンボー',
+    score: 800,
+    speed: 3.30,
+    wallPass: false,
+    chaseLevel: 2,
+    turnProb: 0.55,
+    visualFamily: 'walker',
+    bodyHex: 0x10b981,
+    accentHex: 0xa7f3d0,
+    scale: 0.88
+  }),
+  [ENEMY_TYPES.KONDORIA]: Object.freeze({
+    id: ENEMY_TYPES.KONDORIA,
+    name: 'コンドリア',
+    score: 1000,
+    speed: 1.25,
+    wallPass: true,
+    chaseLevel: 2,
+    turnProb: 0.50,
+    visualFamily: 'ghost',
+    bodyHex: 0x2563eb,
+    accentHex: 0x93c5fd,
+    scale: 0.88
+  }),
+  [ENEMY_TYPES.OVAPE]: Object.freeze({
+    id: ENEMY_TYPES.OVAPE,
+    name: 'オバピー',
+    score: 2000,
+    speed: 2.15,
+    wallPass: true,
+    chaseLevel: 0,
+    turnProb: 0.40,
+    visualFamily: 'ghost',
+    bodyHex: 0xec4899,
+    accentHex: 0xfbcfe8,
+    scale: 0.88
+  }),
+  [ENEMY_TYPES.PASS]: Object.freeze({
+    id: ENEMY_TYPES.PASS,
+    name: 'パース',
+    score: 4000,
+    speed: 3.60,
+    wallPass: false,
+    chaseLevel: 3,
+    turnProb: 0.65,
+    visualFamily: 'spiky',
+    bodyHex: 0x9333ea,
+    accentHex: 0xf43f5e,
+    scale: 0.86
+  }),
+  [ENEMY_TYPES.PONTAN]: Object.freeze({
+    id: ENEMY_TYPES.PONTAN,
+    name: 'ポンタン',
+    score: 8000,
+    speed: 3.70,
+    wallPass: true,
+    chaseLevel: 3,
+    turnProb: 0.72,
+    visualFamily: 'fireball',
+    bodyHex: 0xf97316,
+    accentHex: 0xfde047,
+    scale: 0.90
+  })
+});
+
+/* ============================================================================
+ * 7. ステージ進行・制限時間・余韻（Afterglow）・スコア倍率定数
+ * ========================================================================== */
+
+/** 全50面＋初代準拠ボーナス面出現タイミング（クリア後に突入するステージ番号） */
+export const TOTAL_STAGES = 50;
+export const BONUS_AFTER_STAGES = Object.freeze([5, 10, 15, 20, 25, 30, 35, 39, 44, 49]);
+
+/** 制限時間（通常面 200秒・0秒でポンタン10体入れ替え／ボーナス面 30秒無敵） */
+export const STAGE_TIME_LIMIT_SEC = 200;
+export const BONUS_STAGE_TIME_SEC = 30;
+export const PONTAN_TIMEOUT_COUNT = 10;
+export const STAGE_READY_GRACE_SEC = 0.65;
+
+/** 同時撃破・誘爆連鎖スコア倍率テーブル（1体目x1 → 2体目x2 → 3体目x4 → 4体目以降x8） */
+export const CHAIN_KILL_MULTIPLIERS = Object.freeze([1, 2, 4, 8]);
+
+/** ボーナス・クリア得点定数 */
+export const SCORE_VALUES = Object.freeze({
+  ITEM_PICKUP: 1000,
+  NO_DAMAGE_BONUS: 1000,
+  TIME_BONUS_PER_SEC: 10,
+  STAGE_CLEAR_BASE: 500,
+  LOOP_CLEAR_BONUS: 10000
+});
+
+/** 余韻（Afterglow）時間定数（ms・メインループ visDt 駆動） */
+export const AFTERGLOW_MISS_MS = 1600;
+export const AFTERGLOW_GAMEOVER_MS = 2200;
+export const AFTERGLOW_CLEAR_MS = 2800;
+export const AFTERGLOW_BONUS_END_MS = 2000;
+export const AFTERGLOW_ENDING_MS = 4500;
+
+/** ボトムシートメニュー定型文8種＆弾幕クランプ上限（アプリB抽出） */
+export const CHAT_QUICK_CHIPS = Object.freeze([
+  'よろしく！',
+  'ナイス！',
+  'ありがとう！',
+  'ごめんね！',
+  'まってー！',
+  'おつかれさま！',
+  'ドンマイ！',
+  'もう1回！'
+]);
+export const CHAT_MAX_CHARS = 15;
+export const DANMAKU_NAME_MAX_CHARS = 8;
+
+/* ============================================================================
+ * 8. 環境判定（isInAppWebView vs hasAgentSDK の厳格分離：第2章 2.1準拠）
+ * ========================================================================== */
+
+export const PlatformDetector = (() => {
+  const hasWindow = typeof window !== 'undefined';
+  const ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
+  const hasAgentSDK = hasWindow && typeof window.AgentSDK !== 'undefined';
+  const isGravityUA = /gravity/i.test(ua);
+  const isIOS = /(iPhone|iPad|iPod)/i.test(ua);
+  const isIOSWebView = isIOS && !/Safari\//i.test(ua);
+  const isInAppWebView = hasAgentSDK || isGravityUA || isIOSWebView;
+  return Object.freeze({ hasAgentSDK, isInAppWebView, isIOS });
+})();
+
+/* ============================================================================
+ * 9. SafeStorage（iOS WebView localStorage 例外防護：第3章 3.3準拠）
+ * ========================================================================== */
+
+export const SafeStorage = {
+  _mem: new Map(),
+
+  /**
+   * 値を安全に取得
+   * @param {string} key
+   * @param {string|null} fallback
+   * @returns {string|null}
+   */
+  get(key, fallback = null) {
+    try {
+      const v = window.localStorage.getItem(key);
+      return v !== null ? v : fallback;
+    } catch (_err) {
+      return this._mem.has(key) ? this._mem.get(key) : fallback;
+    }
+  },
+
+  /**
+   * 値を安全に保存
+   * @param {string} key
+   * @param {string|number} val
+   */
+  set(key, val) {
+    const strVal = String(val);
+    this._mem.set(key, strVal);
+    try {
+      window.localStorage.setItem(key, strVal);
+    } catch (_err) {
+      // プライベートモードや容量制限時はメモリフォールバックのみで継続
+    }
+  }
+};
+
+/* ============================================================================
+ * 10. 安全文字列・数値・丸めユーティリティ（第3章・第5章・第7章準拠）
+ * ========================================================================== */
+
+/**
+ * XSS完全防止用 HTML エスケープ
+ * @param {unknown} str
+ * @returns {string}
+ */
+export function escapeHTML(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * サロゲートペア・絵文字を壊さない安全な文字列切り詰め
+ * @param {unknown} str
+ * @param {number} maxLen
+ * @returns {string}
+ */
+export function truncateEmojiSafe(str, maxLen) {
+  const chars = Array.from(String(str ?? ''));
+  if (chars.length <= maxLen) return chars.join('');
+  return chars.slice(0, Math.max(0, maxLen)).join('');
+}
+
+/**
+ * スコア表示フォーマット（100,000以上は桁溢れ防止の短縮表記に対応）
+ * @param {number} score
+ * @param {boolean} padZero
+ * @returns {string}
+ */
+export function formatScore(score, padZero = false) {
+  const safe = Number.isFinite(score) ? Math.max(0, Math.floor(score)) : 0;
+  if (safe >= 1000000) {
+    return `${Math.floor(safe / 10000) / 100}M`;
+  }
+  if (safe >= 100000) {
+    return `${Math.floor(safe / 100) / 10}k`;
+  }
+  if (padZero) {
+    return String(safe).padStart(5, '0');
+  }
+  return safe.toLocaleString('en-US');
+}
+
+/**
+ * NaN / Infinity を完全に遮断する有限数ガード
+ * @param {number} value
+ * @param {number} fallback
+ * @returns {number}
+ */
+export function safeFinite(value, fallback = 0) {
+  return Number.isFinite(value) ? value : fallback;
+}
+
+/**
+ * 数値クランプ（NaN防護付き）
+ * @param {number} val
+ * @param {number} min
+ * @param {number} max
+ * @returns {number}
+ */
+export function clamp(val, min, max) {
+  if (!Number.isFinite(val)) return min;
+  return val < min ? min : (val > max ? max : val);
+}
+
+/**
+ * 線形補間
+ * @param {number} a
+ * @param {number} b
+ * @param {number} t
+ * @returns {number}
+ */
+export function lerp(a, b, t) {
+  return a + (b - a) * clamp(t, 0, 1);
+}
+
+/** 純粋算術丸め（toFixed 文字列生成によるGC防止） */
+export function round1(v) {
+  return Math.round(v * 10) / 10;
+}
+
+export function round2(v) {
+  return Math.round(v * 100) / 100;
+}

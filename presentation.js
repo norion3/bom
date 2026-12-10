@@ -1,0 +1,752 @@
+/**
+ * presentation.js
+ * @version v2.0 (Vertical Bomberman 14-Clip & 3-Morph Presentation, Shuffle-Bag Celebrations & Afterglow Animations - Phase 10)
+ * @changes
+ *   - 旧タワー演出（ボス拉致・100m崩落合流・オープニング）を縦型スクロールボンバーマン専用演出へ刷新（境界連続禁止シャッフルバッグ drawFromShuffleBag()・hasAnimClip()・sessionId 自己修復ライフサイクルガードは完全継承）
+ *   - robo_model.glb 全14モーション（Idle/Walking/Running/Punch/Jump/WalkJump/Wave/Yes/No/Dance/ThumbsUp/Sitting/Standing/Death）および頭部3種表情モーフ（Angry/Surprised/Sad）の統合制御を実装
+ *   - プレイ中の状況連動モーフ評価（爆弾至近警告で Surprised、残り時間切迫/ポンタン出現/高危険敵接近で Angry、被弾で Sad）および設置・アイテム取得・誤爆時の瞬間リアクション通知 API を実装
+ *   - ステージ開始（Standing/Wave）・ボーナス面開始演出・ステージクリア／ボーナス終了／50面エンディングのシャッフルバッグ祝福2段コンボ＆英語メッセージ演出・ミス／ゲームオーバー余韻崩れ落ち演出を X-Z 縦スクロール平面（カメラ正面 rotY = 0）へ最適化
+ *
+ * Tier 3 演出モジュール：全14モーション＆3表情モーフ統合・祝福コンボ・各種余韻アニメーション管理（循環参照ゼロ）
+ */
+
+import {
+  BOMB_WARN_SEC,
+  clamp,
+  safeFinite
+} from './constants.js?v=1';
+
+import {
+  gameState,
+  player,
+  stageRuntime,
+  entities,
+  enqueueFloatText
+} from './world_state.js?v=1';
+
+import { THREE } from './materials.js?v=1';
+import {
+  world3D,
+  spawnParticles
+} from './world.js?v=1';
+
+import {
+  expLerp,
+  expLerpAngle
+} from './physics.js?v=1';
+
+/* ============================================================================
+ * 1. 定数定義（祝福コンボパターン・祝福英語フレーズ・演出タイムライン）
+ * ========================================================================== */
+
+/** クリア時ランダム祝福演出パターン（単独3種＋2段コンボ4種・全14クリップから活用） */
+const CLEAR_GESTURE_PATTERNS = Object.freeze([
+  // 単独パターン（3種）
+  Object.freeze({
+    id: 'solo_dance',
+    steps: Object.freeze([
+      Object.freeze({ clip: 'Dance', timeScale: 1.05, loop: THREE.LoopRepeat, duration: 0 })
+    ])
+  }),
+  Object.freeze({
+    id: 'solo_wave',
+    steps: Object.freeze([
+      Object.freeze({ clip: 'Wave', timeScale: 1.1, loop: THREE.LoopRepeat, duration: 0 })
+    ])
+  }),
+  Object.freeze({
+    id: 'solo_thumbs',
+    steps: Object.freeze([
+      Object.freeze({ clip: 'ThumbsUp', timeScale: 1.05, loop: THREE.LoopRepeat, duration: 0 })
+    ])
+  }),
+  // 2段コンボパターン（4種）
+  Object.freeze({
+    id: 'combo_jump_wave',
+    steps: Object.freeze([
+      Object.freeze({ clip: 'Jump', timeScale: 1.15, loop: THREE.LoopOnce, duration: 0.62 }),
+      Object.freeze({ clip: 'Wave', timeScale: 1.05, loop: THREE.LoopRepeat, duration: 0 })
+    ])
+  }),
+  Object.freeze({
+    id: 'combo_yes_dance',
+    steps: Object.freeze([
+      Object.freeze({ clip: 'Yes', timeScale: 1.1, loop: THREE.LoopOnce, duration: 0.65 }),
+      Object.freeze({ clip: 'Dance', timeScale: 1.08, loop: THREE.LoopRepeat, duration: 0 })
+    ])
+  }),
+  Object.freeze({
+    id: 'combo_thumbs_dance',
+    steps: Object.freeze([
+      Object.freeze({ clip: 'ThumbsUp', timeScale: 1.1, loop: THREE.LoopOnce, duration: 0.78 }),
+      Object.freeze({ clip: 'Dance', timeScale: 1.08, loop: THREE.LoopRepeat, duration: 0 })
+    ])
+  }),
+  Object.freeze({
+    id: 'combo_walkjump_thumbs',
+    steps: Object.freeze([
+      Object.freeze({ clip: 'WalkJump', timeScale: 1.15, loop: THREE.LoopOnce, duration: 0.68 }),
+      Object.freeze({ clip: 'ThumbsUp', timeScale: 1.0, loop: THREE.LoopRepeat, duration: 0 })
+    ])
+  })
+]);
+
+/** ステージクリア時の祝福英語フレーズ候補（境界連続禁止シャッフルバッグ） */
+const STAGE_CLEAR_QUIPS = Object.freeze([
+  'STAGE CLEAR!',
+  'GREAT JOB!',
+  'AWESOME!',
+  'NICE BLAST!',
+  'PERFECT!'
+]);
+
+/** ボーナス面終了時の祝福英語フレーズ候補 */
+const BONUS_CLEAR_QUIPS = Object.freeze([
+  'BONUS FINISH!',
+  'SUPER SCORE!',
+  'FANTASTIC!'
+]);
+
+/** 待機中（title）のランダムアイドルジェスチャー候補 */
+const IDLE_SHOWCASE_CLIPS = Object.freeze(['Wave', 'ThumbsUp', 'Yes', 'Dance', 'Sitting']);
+
+/** 爆弾至近距離で Surprised モーフを発火させる二乗距離閾値（1.55u） */
+const DANGER_BOMB_DIST_SQ = 1.55 * 1.55;
+
+/** 敵至近距離で Angry モーフを発火させる二乗距離閾値（2.20u） */
+const DANGER_ENEMY_DIST_SQ = 2.20 * 2.20;
+
+/* ============================================================================
+ * 2. モジュール内部ステート（永続シャッフルバッグ ＋ 一時演出ステート）
+ * ========================================================================== */
+
+/** セッション永続シャッフルバッグ群（ステージ切替・リトライでもリセットせず偏り防止） */
+const clearGestureBagState = { bag: [], lastKey: null, sig: '' };
+const clearQuipBagState = { bag: [], lastKey: null, sig: '' };
+const bonusQuipBagState = { bag: [], lastKey: null, sig: '' };
+const idleShowcaseBagState = { bag: [], lastKey: null, sig: '' };
+
+/** クリア祝福シーケンサー実行ステート */
+const clearGestureSeq = {
+  pattern: null,
+  stepIdx: 0,
+  elapsed: 0
+};
+
+/** プレイ中の一時モーション・表情リアクション制御ステート */
+const reactionState = {
+  /** 一時強制クリップ（アイテム取得の WalkJump/Yes、誤爆時の No、開始時の Standing 等） */
+  overrideClip: null,
+  overrideTimer: 0,
+  /** 一時強制モーフ（'Angry' | 'Surprised' | 'Sad' | 'neutral' | null） */
+  overrideMorph: null,
+  overrideMorphTimer: 0,
+  /** タイトル待機中のランダムジェスチャータイマー */
+  idleShowcaseTimer: 3.5,
+  /** ボーナス面開始時の祝福パーティクル制御 */
+  bonusIntroSparkTimer: 0
+};
+
+/** 余韻（Afterglow）専用アニメーションステート */
+const afterglowAnimState = {
+  elapsed: 0,
+  sparkTimer: 0,
+  deathStarted: false,
+  quipSent: false
+};
+
+/** 自己修復ライフサイクルガード（gameState.sessionId 一本化で即リトライ／ワープも 100% 検知） */
+const lifecycleGuard = {
+  initialized: false,
+  sessionId: -1
+};
+
+/* ============================================================================
+ * 3. 自己修復ステートガード ＆ 共通ユーティリティ（クリップ確認・シャッフルバッグ）
+ * ========================================================================== */
+
+/**
+ * 一時演出ステートのみを安全初期化する（永続シャッフルバッグは一切クリアしない）
+ */
+function resetTransientStates() {
+  clearGestureSeq.pattern = null;
+  clearGestureSeq.stepIdx = 0;
+  clearGestureSeq.elapsed = 0;
+
+  reactionState.overrideClip = null;
+  reactionState.overrideTimer = 0;
+  reactionState.overrideMorph = null;
+  reactionState.overrideMorphTimer = 0;
+  reactionState.idleShowcaseTimer = 3.2;
+  reactionState.bonusIntroSparkTimer = 0;
+
+  afterglowAnimState.elapsed = 0;
+  afterglowAnimState.sparkTimer = 0;
+  afterglowAnimState.deathStarted = false;
+  afterglowAnimState.quipSent = false;
+}
+
+/**
+ * gameState.sessionId の更新を自動検知し、残留した一時演出ステートを自己修復リセットする
+ */
+function ensureLifecycleSync() {
+  const curSessionId = Math.floor(safeFinite(gameState.sessionId, 0));
+  if (!lifecycleGuard.initialized) {
+    lifecycleGuard.initialized = true;
+    lifecycleGuard.sessionId = curSessionId;
+    return;
+  }
+  if (curSessionId !== lifecycleGuard.sessionId) {
+    resetTransientStates();
+    lifecycleGuard.sessionId = curSessionId;
+  }
+}
+
+/**
+ * AnimController 内に指定クリップが実在するか安全判定
+ * @param {object|null} animCtrl
+ * @param {string} clipName
+ * @returns {boolean}
+ */
+export function hasAnimClip(animCtrl, clipName) {
+  if (!animCtrl || !clipName) return false;
+  if (typeof animCtrl.hasClip === 'function') {
+    return animCtrl.hasClip(clipName);
+  }
+  if (!animCtrl.actions) return false;
+  return Object.prototype.hasOwnProperty.call(animCtrl.actions, clipName) && Boolean(animCtrl.actions[clipName]);
+}
+
+/**
+ * Fisher-Yates シャッフル＋境界連続禁止付きシャッフルバッグから 1 要素を抽選
+ * @template T
+ * @param {{bag: T[], lastKey: string|null, sig: string}} bagState
+ * @param {readonly T[] | T[]} validItems
+ * @param {(item: T) => string} [getKey]
+ * @returns {T|null}
+ */
+export function drawFromShuffleBag(bagState, validItems, getKey) {
+  if (!bagState || !Array.isArray(validItems) || validItems.length === 0) return null;
+  const keyOf = typeof getKey === 'function' ? getKey : (item) => String(item);
+
+  let sig = '';
+  for (let i = 0; i < validItems.length; i++) {
+    sig += (i > 0 ? '|' : '') + keyOf(validItems[i]);
+  }
+  if (bagState.sig !== sig) {
+    bagState.sig = sig;
+    bagState.bag.length = 0;
+  }
+
+  if (bagState.bag.length === 0) {
+    for (let i = 0; i < validItems.length; i++) {
+      bagState.bag.push(validItems[i]);
+    }
+    for (let i = bagState.bag.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = bagState.bag[i];
+      bagState.bag[i] = bagState.bag[j];
+      bagState.bag[j] = tmp;
+    }
+    const topIdx = bagState.bag.length - 1;
+    if (bagState.bag.length > 1 && bagState.lastKey !== null && keyOf(bagState.bag[topIdx]) === bagState.lastKey) {
+      const swapIdx = Math.floor(Math.random() * topIdx);
+      const tmp = bagState.bag[topIdx];
+      bagState.bag[topIdx] = bagState.bag[swapIdx];
+      bagState.bag[swapIdx] = tmp;
+    }
+  }
+
+  const picked = bagState.bag.pop();
+  bagState.lastKey = keyOf(picked);
+  return picked;
+}
+
+/* ============================================================================
+ * 4. プレイ中の14モーション ＆ 3表情モーフ統合制御
+ * ========================================================================== */
+
+/**
+ * ステージ開始時の導入リアクションを再生（通常面: Standing → Idle / ボーナス面: Jump + パーティクル）
+ * @param {boolean} [isBonus=false]
+ */
+export function triggerStageStartPresentation(isBonus = false) {
+  ensureLifecycleSync();
+  resetTransientStates();
+
+  const anim = world3D.playerAnim;
+  if (isBonus) {
+    reactionState.bonusIntroSparkTimer = 0.85;
+    if (anim) {
+      anim.resetMorphs();
+      const clip = hasAnimClip(anim, 'Jump') ? 'Jump' : (hasAnimClip(anim, 'Wave') ? 'Wave' : 'Idle');
+      anim.play(clip, { loop: THREE.LoopOnce, timeScale: 1.25, fade: 0.06, force: true });
+      reactionState.overrideClip = clip;
+      reactionState.overrideTimer = 0.55;
+    }
+    spawnParticles(player.x, 0.55, player.z, 0xfacc15, 16, 5.2);
+    spawnParticles(player.x, 0.55, player.z, 0xf472b6, 12, 4.8);
+    enqueueFloatText(player.x, 1.35, player.z, 'BONUS 30s! INVINCIBLE!', 'yellow');
+  } else if (anim) {
+    anim.resetMorphs();
+    if (hasAnimClip(anim, 'Standing')) {
+      anim.play('Standing', { loop: THREE.LoopOnce, timeScale: 1.5, fade: 0.05, force: true });
+      reactionState.overrideClip = 'Standing';
+      reactionState.overrideTimer = 0.35;
+    } else {
+      anim.play('Idle', { force: true });
+    }
+  }
+}
+
+/**
+ * 爆弾設置瞬間のモーション（Punch）を発火
+ */
+export function triggerBombPlaceMotion() {
+  ensureLifecycleSync();
+  const anim = world3D.playerAnim;
+  if (!anim) return;
+  const clip = hasAnimClip(anim, 'Punch') ? 'Punch' : 'Yes';
+  anim.play(clip, { loop: THREE.LoopOnce, timeScale: 2.1, fade: 0.05, force: true });
+  reactionState.overrideClip = clip;
+  reactionState.overrideTimer = 0.22;
+}
+
+/**
+ * アイテム取得時の歓喜リアクション（特殊アイテム: ThumbsUp/WalkJump、通常: Yes）
+ * @param {boolean} [isSpecial=false]
+ */
+export function triggerItemPickupReaction(isSpecial = false) {
+  ensureLifecycleSync();
+  const anim = world3D.playerAnim;
+  if (!anim) return;
+
+  if (isSpecial && hasAnimClip(anim, 'WalkJump')) {
+    anim.play('WalkJump', { loop: THREE.LoopOnce, timeScale: 1.45, fade: 0.06, force: true });
+    reactionState.overrideClip = 'WalkJump';
+    reactionState.overrideTimer = 0.36;
+  } else if (hasAnimClip(anim, 'Yes')) {
+    anim.play('Yes', { loop: THREE.LoopOnce, timeScale: 1.4, fade: 0.06, force: true });
+    reactionState.overrideClip = 'Yes';
+    reactionState.overrideTimer = 0.28;
+  }
+  reactionState.overrideMorph = 'neutral';
+  reactionState.overrideMorphTimer = 0.45;
+}
+
+/**
+ * ポンタン襲来・アイテム/扉誤爆時のピンチ表情＆リアクション（Surprised/No）
+ * @param {'surprised'|'angry'|'sad'} [kind='surprised']
+ */
+export function triggerHazardReaction(kind = 'surprised') {
+  ensureLifecycleSync();
+  const anim = world3D.playerAnim;
+  const morphName = kind === 'angry' ? 'Angry' : (kind === 'sad' ? 'Sad' : 'Surprised');
+  reactionState.overrideMorph = morphName;
+  reactionState.overrideMorphTimer = 0.95;
+
+  if (anim && kind === 'surprised' && hasAnimClip(anim, 'No')) {
+    anim.play('No', { loop: THREE.LoopOnce, timeScale: 1.5, fade: 0.06, force: true });
+    reactionState.overrideClip = 'No';
+    reactionState.overrideTimer = 0.30;
+  }
+}
+
+/**
+ * 現在の盤面状況（至近爆弾・残り時間・敵接近）から自機の自然な表情モーフを評価・適用
+ * @param {number} dt 秒
+ */
+function updateContextualPlayerMorph(dt) {
+  const anim = world3D.playerAnim;
+  if (!anim) return;
+
+  if (reactionState.overrideMorphTimer > 0) {
+    reactionState.overrideMorphTimer = Math.max(0, reactionState.overrideMorphTimer - dt);
+    const active = reactionState.overrideMorph || 'neutral';
+    player.morphState = active.toLowerCase();
+    anim.setMorph(active, 1.0);
+    return;
+  }
+
+  // ボーナス無敵／パーフェクト無敵中は堂々と無表情（笑顔基調）
+  if (gameState.isBonusStage || player.perfectTimer > 0) {
+    player.morphState = 'neutral';
+    anim.setMorph('neutral', 0);
+    return;
+  }
+
+  // 1) 爆発直前または至近爆弾が近くにある → Surprised
+  const px = safeFinite(player.x, 0);
+  const pz = safeFinite(player.z, 0);
+  let nearDangerBomb = false;
+  for (let i = 0; i < entities.bombs.length; i++) {
+    const b = entities.bombs[i];
+    if (!b || !b.alive) continue;
+    const dx = b.x - px;
+    const dz = b.z - pz;
+    if ((dx * dx + dz * dz) < DANGER_BOMB_DIST_SQ && (b.fuseTimer <= BOMB_WARN_SEC + 0.5 || b.isRemote)) {
+      nearDangerBomb = true;
+      break;
+    }
+  }
+  if (nearDangerBomb) {
+    player.morphState = 'surprised';
+    anim.setMorph('Surprised', 0.92);
+    return;
+  }
+
+  // 2) ポンタン襲来中・残り30秒以下・敵が至近距離 → Angry
+  let tenseSituation = Boolean(gameState.pontanSpawned) || gameState.timeRemainingSec <= 30;
+  if (!tenseSituation) {
+    for (let i = 0; i < entities.enemies.length; i++) {
+      const en = entities.enemies[i];
+      if (!en || !en.alive) continue;
+      const dx = en.x - px;
+      const dz = en.z - pz;
+      if ((dx * dx + dz * dz) < DANGER_ENEMY_DIST_SQ) {
+        tenseSituation = true;
+        break;
+      }
+    }
+  }
+
+  if (tenseSituation) {
+    player.morphState = 'angry';
+    anim.setMorph('Angry', 0.85);
+    return;
+  }
+
+  player.morphState = 'neutral';
+  anim.setMorph('neutral', 0);
+}
+
+/**
+ * 通常プレイ中の自機移動モーション＆表情モーフを同期更新（player_ctrl.js から毎ステップ呼び出し）
+ * @param {number} dt 秒
+ * @param {number} moveSpeed 現在の移動速さ（ユニット/秒）
+ */
+export function updatePlayerLocomotionPresentation(dt, moveSpeed) {
+  ensureLifecycleSync();
+  const safeDt = clamp(safeFinite(dt, 0), 0, 0.05);
+  const anim = world3D.playerAnim;
+
+  if (reactionState.bonusIntroSparkTimer > 0) {
+    reactionState.bonusIntroSparkTimer = Math.max(0, reactionState.bonusIntroSparkTimer - safeDt);
+  }
+
+  updateContextualPlayerMorph(safeDt);
+
+  if (!anim) return;
+
+  if (reactionState.overrideTimer > 0) {
+    reactionState.overrideTimer = Math.max(0, reactionState.overrideTimer - safeDt);
+    // 移動開始時は長い待機系オーバーライド（Standing/Yes/No）のみ即時キャンセルしてキビキビ動かす
+    if (moveSpeed > 0.45 && reactionState.overrideClip !== 'Punch') {
+      reactionState.overrideTimer = 0;
+      reactionState.overrideClip = null;
+    } else {
+      return;
+    }
+  }
+
+  if (moveSpeed > 0.25) {
+    const useRun = Boolean(player.hasSpeedUp || player.perfectTimer > 0 || gameState.isBonusStage);
+    if (useRun && hasAnimClip(anim, 'Running')) {
+      const ts = clamp(moveSpeed / 3.4, 0.9, 1.55);
+      anim.play('Running', { timeScale: ts, fade: 0.08 });
+    } else {
+      const ts = clamp(moveSpeed / 2.2, 0.95, 1.75);
+      anim.play('Walking', { timeScale: ts, fade: 0.08 });
+    }
+  } else {
+    anim.play('Idle', { timeScale: 1.0, fade: 0.12 });
+  }
+}
+
+/**
+ * タイトル待機中（isWaitingStart === true）の自機アイドルショーケース更新
+ * 時折 Wave / ThumbsUp / Dance / Sitting 等を披露して生き生きとした導入画面を演出
+ * @param {number} dt 秒
+ */
+export function updateTitleIdlePresentation(dt) {
+  ensureLifecycleSync();
+  const safeDt = clamp(safeFinite(dt, 0), 0, 0.05);
+  const pg = world3D.playerGroup;
+  const anim = world3D.playerAnim;
+
+  if (pg) {
+    pg.rotation.y = expLerpAngle(pg.rotation.y, 0, 6, safeDt);
+  }
+  if (!anim) return;
+
+  reactionState.idleShowcaseTimer -= safeDt;
+  if (reactionState.idleShowcaseTimer <= 0) {
+    reactionState.idleShowcaseTimer = 4.2 + Math.random() * 2.4;
+    const valid = [];
+    for (let i = 0; i < IDLE_SHOWCASE_CLIPS.length; i++) {
+      if (hasAnimClip(anim, IDLE_SHOWCASE_CLIPS[i])) valid.push(IDLE_SHOWCASE_CLIPS[i]);
+    }
+    const chosen = drawFromShuffleBag(idleShowcaseBagState, valid);
+    if (chosen) {
+      const isOnce = chosen === 'Sitting' || chosen === 'ThumbsUp';
+      anim.play(chosen, {
+        loop: isOnce ? THREE.LoopOnce : THREE.LoopRepeat,
+        timeScale: 1.0,
+        fade: 0.14,
+        force: true
+      });
+    }
+  }
+}
+
+/* ============================================================================
+ * 5. クリア祝福コンボシーケンサー（単独3種＋2段コンボ4種）
+ * ========================================================================== */
+
+/**
+ * 祝福シーケンサーの指定ステップを再生
+ * @param {object} pattern
+ * @param {number} stepIdx
+ */
+function playClearStep(pattern, stepIdx) {
+  const anim = world3D.playerAnim;
+  if (!pattern || !anim) return;
+  const step = pattern.steps[stepIdx];
+  if (!step) return;
+  anim.play(step.clip, {
+    loop: step.loop,
+    timeScale: step.timeScale,
+    fade: stepIdx === 0 ? 0.08 : 0.12,
+    force: true
+  });
+}
+
+/**
+ * 実在クリップのみを含む祝福パターンから偏りなく1種を抽選して再生開始
+ */
+function startClearGestureSequence() {
+  clearGestureSeq.pattern = null;
+  clearGestureSeq.stepIdx = 0;
+  clearGestureSeq.elapsed = 0;
+
+  const anim = world3D.playerAnim;
+  if (!anim) return;
+
+  const validPatterns = [];
+  for (let i = 0; i < CLEAR_GESTURE_PATTERNS.length; i++) {
+    const pat = CLEAR_GESTURE_PATTERNS[i];
+    let ok = true;
+    for (let j = 0; j < pat.steps.length; j++) {
+      if (!hasAnimClip(anim, pat.steps[j].clip)) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) validPatterns.push(pat);
+  }
+
+  const chosen = drawFromShuffleBag(clearGestureBagState, validPatterns, (p) => p.id);
+  if (!chosen) return;
+
+  clearGestureSeq.pattern = chosen;
+  clearGestureSeq.stepIdx = 0;
+  clearGestureSeq.elapsed = 0;
+  playClearStep(chosen, 0);
+}
+
+/**
+ * 祝福2段コンボ遷移を時間更新
+ * @param {number} dt 秒
+ */
+function updateClearGestureSequence(dt) {
+  const pat = clearGestureSeq.pattern;
+  if (!pat) return;
+  const idx = clearGestureSeq.stepIdx;
+  if (idx + 1 >= pat.steps.length) return;
+
+  const holdSec = safeFinite(pat.steps[idx] && pat.steps[idx].duration, 0);
+  if (holdSec <= 0) return;
+
+  clearGestureSeq.elapsed += dt;
+  if (clearGestureSeq.elapsed >= holdSec) {
+    clearGestureSeq.stepIdx = idx + 1;
+    clearGestureSeq.elapsed = 0;
+    playClearStep(pat, clearGestureSeq.stepIdx);
+  }
+}
+
+/* ============================================================================
+ * 6. 余韻（Afterglow）専用アニメーション群（クリア・ボーナス終了・50面ED・ミス・ゲームオーバー）
+ * ========================================================================== */
+
+/**
+ * ステージクリア余韻演出を初期化
+ */
+export function initStageClearPresentation() {
+  ensureLifecycleSync();
+  afterglowAnimState.elapsed = 0;
+  afterglowAnimState.sparkTimer = 0.28;
+  afterglowAnimState.deathStarted = false;
+  afterglowAnimState.quipSent = false;
+
+  if (world3D.playerGroup) {
+    world3D.playerGroup.visible = true;
+    world3D.playerGroup.rotation.z = 0;
+  }
+  if (world3D.playerAnim) {
+    world3D.playerAnim.resetMorphs();
+  }
+
+  startClearGestureSequence();
+  spawnParticles(player.x, 0.75, player.z, 0x34d399, 18, 5.6);
+  spawnParticles(player.x, 0.75, player.z, 0xfacc15, 16, 5.4);
+
+  const phrase = drawFromShuffleBag(clearQuipBagState, STAGE_CLEAR_QUIPS) || 'STAGE CLEAR!';
+  enqueueFloatText(player.x, 1.40, player.z, phrase, 'emerald');
+  afterglowAnimState.quipSent = true;
+}
+
+/**
+ * ボーナス面終了余韻演出を初期化
+ */
+export function initBonusClearPresentation() {
+  ensureLifecycleSync();
+  afterglowAnimState.elapsed = 0;
+  afterglowAnimState.sparkTimer = 0.25;
+  afterglowAnimState.deathStarted = false;
+  afterglowAnimState.quipSent = false;
+
+  if (world3D.playerGroup) {
+    world3D.playerGroup.visible = true;
+    world3D.playerGroup.rotation.z = 0;
+  }
+  if (world3D.playerAnim) {
+    world3D.playerAnim.resetMorphs();
+  }
+
+  startClearGestureSequence();
+  spawnParticles(player.x, 0.75, player.z, 0xfacc15, 22, 6.0);
+  const phrase = drawFromShuffleBag(bonusQuipBagState, BONUS_CLEAR_QUIPS) || 'BONUS FINISH!';
+  enqueueFloatText(player.x, 1.42, player.z, phrase, 'yellow');
+  afterglowAnimState.quipSent = true;
+}
+
+/**
+ * 50面完全クリア（エンディング）余韻演出を初期化
+ */
+export function initEndingPresentation() {
+  ensureLifecycleSync();
+  afterglowAnimState.elapsed = 0;
+  afterglowAnimState.sparkTimer = 0.22;
+  afterglowAnimState.deathStarted = false;
+  afterglowAnimState.quipSent = false;
+
+  if (world3D.playerGroup) {
+    world3D.playerGroup.visible = true;
+    world3D.playerGroup.rotation.z = 0;
+  }
+  if (world3D.playerAnim) {
+    world3D.playerAnim.resetMorphs();
+    const danceClip = hasAnimClip(world3D.playerAnim, 'Dance') ? 'Dance' : 'Wave';
+    world3D.playerAnim.play(danceClip, { loop: THREE.LoopRepeat, timeScale: 1.15, fade: 0.08, force: true });
+  }
+
+  spawnParticles(player.x, 0.85, player.z, 0xfacc15, 24, 6.5);
+  spawnParticles(player.x, 0.85, player.z, 0xf472b6, 20, 6.2);
+  enqueueFloatText(player.x, 1.50, player.z, `LOOP ${gameState.loop} ALL CLEAR!`, 'yellow');
+  afterglowAnimState.quipSent = true;
+}
+
+/**
+ * ステージクリア ／ ボーナス終了 ／ 50面エンディング余韻中のフレーム更新
+ * @param {number} dt 秒
+ */
+export function updateClearPresentation(dt) {
+  const safeDt = clamp(safeFinite(dt, 0), 0, 0.05);
+  ensureLifecycleSync();
+  afterglowAnimState.elapsed += safeDt;
+
+  const pg = world3D.playerGroup;
+  if (pg) {
+    pg.visible = true;
+    // カメラ正面（+Z 方向: rotY = 0）へ滑らかに振り向いて喜びをアピール
+    pg.rotation.y = expLerpAngle(pg.rotation.y, 0, 9, safeDt);
+    pg.position.set(safeFinite(player.x, 0), 0, safeFinite(player.z, 0));
+  }
+
+  updateClearGestureSequence(safeDt);
+
+  // お祝いスパークル粒子を控えめ間隔で放出
+  afterglowAnimState.sparkTimer -= safeDt;
+  if (afterglowAnimState.sparkTimer <= 0) {
+    const isEnding = gameState.phase === 'ending';
+    afterglowAnimState.sparkTimer = isEnding ? 0.32 : 0.52;
+    const color = Math.random() < 0.5 ? 0xfacc15 : (isEnding ? 0xf472b6 : 0x34d399);
+    spawnParticles(
+      player.x + (Math.random() - 0.5) * 0.9,
+      0.85 + Math.random() * 0.35,
+      player.z + (Math.random() - 0.5) * 0.9,
+      color,
+      isEnding ? 6 : 4,
+      4.2
+    );
+  }
+}
+
+/**
+ * ミス（残機あり）およびゲームオーバー（残機0）余韻演出を初期化
+ * @param {boolean} [isGameOver=false]
+ */
+export function initMissPresentation(isGameOver = false) {
+  ensureLifecycleSync();
+  afterglowAnimState.elapsed = 0;
+  afterglowAnimState.sparkTimer = 0;
+  afterglowAnimState.deathStarted = false;
+  afterglowAnimState.quipSent = false;
+
+  if (world3D.playerGroup) {
+    world3D.playerGroup.visible = true;
+  }
+  if (world3D.playerAura) {
+    world3D.playerAura.visible = false;
+  }
+
+  const anim = world3D.playerAnim;
+  if (anim) {
+    anim.setMorph('Sad', 1.0);
+    if (hasAnimClip(anim, 'Death')) {
+      anim.play('Death', { loop: THREE.LoopOnce, timeScale: isGameOver ? 0.85 : 1.05, fade: 0.06, force: true });
+      afterglowAnimState.deathStarted = true;
+    } else if (hasAnimClip(anim, 'Sitting')) {
+      anim.play('Sitting', { loop: THREE.LoopOnce, timeScale: 1.0, fade: 0.06, force: true });
+      afterglowAnimState.deathStarted = true;
+    }
+  }
+
+  spawnParticles(player.x, 0.50, player.z, 0xf43f5e, 18, 5.2);
+  spawnParticles(player.x, 0.50, player.z, 0xfbbf24, 12, 4.6);
+  enqueueFloatText(player.x, 1.30, player.z, isGameOver ? 'GAME OVER' : 'MISS!', 'rose');
+}
+
+/**
+ * ミス ／ ゲームオーバー余韻中のプレイヤー崩れ落ち演出更新
+ * @param {number} dt 秒
+ */
+export function updateMissPresentation(dt) {
+  const safeDt = clamp(safeFinite(dt, 0), 0, 0.05);
+  ensureLifecycleSync();
+  afterglowAnimState.elapsed += safeDt;
+
+  const pg = world3D.playerGroup;
+  if (!pg) return;
+
+  pg.visible = true;
+  pg.position.set(safeFinite(player.x, 0), 0, safeFinite(player.z, 0));
+  // カメラ手前側へ少し顔を向けて崩れ落ちる表情を見せる
+  pg.rotation.y = expLerpAngle(pg.rotation.y, 0.25, 6, safeDt);
+
+  // フォールバックモデル使用時はコテンと横へ倒れる
+  if (!world3D.playerAnim) {
+    pg.rotation.z = expLerp(pg.rotation.z, Math.PI * 0.45, 7, safeDt);
+  }
+}
