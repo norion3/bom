@@ -1,12 +1,13 @@
 /**
  * constants.js
- * @version v2.0 (Vertical Bomberman Core Constants, 4-Color Robot Palette, Classic 8 Items/Enemies & Debug Config - Phase 1)
+ * @version v2.1 (High-Visibility 4-Color Robot Palette & Blast Pool Expansion 64->112 - Phase V1)
  * @changes
- *   - 公開ベースURLを https://norion3.github.io/bom/ へ変更し、robo_model.glb 参照・デバッグ有効フラグ（ENABLE_DEBUG_TOOLS = true）・製作者内部UID（アプリB抽出）を定義
- *   - 縦型スクロールボンバーマン用グリッド寸法（ソロ 11x25 / マルチ予約 11x19）・仰角68度カメラ・60fps描画上限（12.0ms）・プール上限（粒子96/爆風64/爆弾24）を定義
- *   - 無改造ロボット（scale = 0.22）用4色パレット（白/赤/青/緑）、移動・角補正（0.40u）・爆弾脱出（0.83u）・導火線（2.60s）・0.05sドミノ誘爆・掘り出し保護（0.55s）定数を定義
- *   - 初代ボンバーマン忠実のパワーアップパネル8種（永続3種/一時5種）・敵キャラクター8種（バロム〜ポンタン）・連鎖同時撃破倍率（x1〜x8）・200秒制限/30秒ボーナス面・チャット定型文8種を定義
- *   - 既存の PlatformDetector / SafeStorage / escapeHTML / truncateEmojiSafe / formatScore / safeFinite / clamp / lerp / round1 / round2 を完全継承
+ *   - ROBOT_COLORS を白柱や全5テーマ暗色床と明確に分離する高視認性新4色パレット（0: YELLOW #fde047/青、1: CYAN #22d3ee/濃紺、2: PINK #f43f8e/黄、3: LIME #a3e635/濃スレート）へ刷新（ROBOT_COLOR_CSS 自動連動）
+ *   - MAX_BLAST_POOL を 64 → 112 へ拡張し、4人マルチ最大火力同時起爆や10連ドミノ誘爆時の爆風プール枯渇を完全防止
+ *   - ヘッダーへ @history 来歴セクションを追加（上記以外の全定数・ユーティリティは v2.0 のまま 100% 維持）
+ *
+ * @history
+ *   - v2.0 (Phase 1): 縦型スクロールボンバーマン用コア定数（https://norion3.github.io/bom/・グリッド寸法・仰角68度カメラ・60fps描画上限・プール上限・4色パレット・初代8アイテム＆8敵・連鎖倍率・PlatformDetector / SafeStorage / 安全ユーティリティ）を実装
  *
  * Tier 1 基盤モジュール：アプリケーション全体で共有する不変定数・環境判定・安全ユーティリティ
  */
@@ -73,7 +74,7 @@ export const RENDER_MIN_INTERVAL_MS = 12.0;
 
 /** 事前確保 O(1) メッシュプール上限（全確保配列基準冪等クリア対象） */
 export const MAX_PARTICLES = 96;
-export const MAX_BLAST_POOL = 64;
+export const MAX_BLAST_POOL = 112;
 export const MAX_BOMB_POOL = 24;
 
 /* ============================================================================
@@ -100,43 +101,43 @@ export const MAX_PLAYERS = 4;
 /** 無改造 robo_model.glb の1マス最適化スケール（高さ 0.99u・1マス 1.0u 基準） */
 export const ROBOT_MODEL_SCALE = 0.22;
 
-/** 4色ロボットカラーパレット（白・赤・青・緑：3D装甲＆UI＆弾幕バッジ統一SSOT） */
+/** 高視認性4色ロボットカラーパレット（黄・シアン・ピンク・ライム：3D装甲＆UI＆弾幕バッジ統一SSOT） */
 export const ROBOT_COLORS = Object.freeze([
   Object.freeze({
     id: 0,
-    key: 'white',
-    label: 'WHITE',
-    mainHex: 0xf1f5f9,
-    greyHex: 0x38bdf8,
-    emissiveHex: 0x0ea5e9,
-    css: '#38bdf8'
+    key: 'yellow',
+    label: 'YELLOW',
+    mainHex: 0xfde047,
+    greyHex: 0x1d4ed8,
+    emissiveHex: 0xca8a04,
+    css: '#facc15'
   }),
   Object.freeze({
     id: 1,
-    key: 'red',
-    label: 'RED',
-    mainHex: 0xef4444,
-    greyHex: 0xfda4af,
-    emissiveHex: 0x991b1b,
-    css: '#f43f5e'
+    key: 'cyan',
+    label: 'CYAN',
+    mainHex: 0x22d3ee,
+    greyHex: 0x0f172a,
+    emissiveHex: 0x0891b2,
+    css: '#22d3ee'
   }),
   Object.freeze({
     id: 2,
-    key: 'blue',
-    label: 'BLUE',
-    mainHex: 0x3b82f6,
-    greyHex: 0x7dd3fc,
-    emissiveHex: 0x1e40af,
-    css: '#3b82f6'
+    key: 'pink',
+    label: 'PINK',
+    mainHex: 0xf43f8e,
+    greyHex: 0xfef08a,
+    emissiveHex: 0xbe185d,
+    css: '#f472b6'
   }),
   Object.freeze({
     id: 3,
-    key: 'green',
-    label: 'GREEN',
-    mainHex: 0x22c55e,
-    greyHex: 0x86efac,
-    emissiveHex: 0x166534,
-    css: '#22c55e'
+    key: 'lime',
+    label: 'LIME',
+    mainHex: 0xa3e635,
+    greyHex: 0x1e293b,
+    emissiveHex: 0x4d7c0f,
+    css: '#a3e635'
   })
 ]);
 

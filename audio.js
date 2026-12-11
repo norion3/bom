@@ -1,13 +1,14 @@
 /**
  * audio.js
- * @version v2.1 (NES 2A03 True 25%/12.5% Duty Pulse PeriodicWave, 4-Ch 64-Step Bomberman BGM & 4100Hz Band Re-Tuning - Phase U1)
+ * @version v2.2 (NES 2A03 15-bit LFSR Explosion Buffer, DPCM-Style 4-Layer Heavy Blast & 2-Voice Crossfade Stealing - Phase V2)
  * @changes
- *   - フーリエ級数から NES 2A03 準拠の真の 25% / 12.5% デューティパルス波（PeriodicWave）を AudioContext ごとに1回キャッシュ生成する仕組みを追加し、hardInitAudioContext() 時の確実な破棄リセットで iOS 復帰時の InvalidStateError を完全防止
- *   - 8bit BGM を Ch1（25%パルス主旋律）・Ch2（12.5%パルス対旋律/3度・6度裏拍ハモり）・Ch3（FC三角波ウォーキングベース）・Ch4（乾いたFCノイズドラム）の 4チャンネル完全独立構成 × 64ステップ（8小節：Aメロ4小節＋Bメロ4小節）へ刷新（normal 146BPM / bonus 162BPM / invincible 172BPM / hurry 164BPM）
- *   - iPhone 内蔵スピーカー帯域を再最適化し、MASTER_LOWPASS_HZ を 2850Hz → 4100Hz・パルス個別フィルタを 3600Hz へ解放してファミコン特有の抜ける倍音と 4Ch ゲインバランスを両立
- *   - 全18種効果音のパルス系音色を pulse25 / pulse125 / triangle / FCノイズへ統一（既存のデフォルトOFF・5経路自動復旧・300msグレース・15msフェードミュート・BGM復帰バースト防止・クロック遅延分離・ペア別CD＆密度減衰＆ダッキングは 100% 維持）
+ *   - NES 2A03 実機仕様（15-bit LFSR: bit0^bit1→bit14）に基づく低クロック階段降下轟音バッファ（explosionLfsrBuffer: 0.85s、3523Hz→1761Hz→880Hz→520Hz）を AudioContext ごとに1回キャッシュ生成し、hardInitAudioContext() 時の確実な破棄リセットで BG 復帰時 InvalidStateError を完全防止
+ *   - playExplode() を共通 collisionDensity 減衰から完全独立させ、DPCM風ミッシング・ファンダメンタル重低音ボディ（145→52Hz 三角波＋290→104Hz 2倍音 pulse25）・2A03 LFSR 轟音本体（LPF 2800→260Hz, Q=1.65, ホールド95ms, 単発0.54s/連爆0.66sロングテール）・初期炸裂クラック（BPF 1550Hz）・連鎖時低音深化（chainDepth 連動 pitchMul 1.0→0.86）の4層ハイブリッド重爆音へ刷新
+ *   - 爆発音専用の 2ボイス・28ms リニアクロスフェード上書き制御（activeExplosionVoices）および MIN_INTERVAL_MS.explode = 26ms を導入し、10連ドミノ誘爆でも間引き・コンプレッサー潰れ・爆竹化を根絶
+ *   - 爆発発火時の主役ダッキングを 340ms（BGM ダッキング下限 0.36倍）へ調整（上記爆発音刷新以外の4曲64ステップBGM・他17種効果音・デフォルトOFF・5経路自動復旧・300msグレース・15msフェードミュートは v2.1 のまま 100% 維持）
  *
  * @history
+ *   - v2.1 (Phase U1): NES 2A03 準拠の真の 25%/12.5% デューティパルス波 PeriodicWave・4チャンネル64ステップ8小節全4曲BGM・4100Hz 帯域再最適化・SE 音色 FC 統一を実装
  *   - v2.0 (Phase 4): 縦型スクロールボンバーマン専用 4曲8bit BGM（32ステップ・50%矩形波）＆ 18種効果音エンジン・iOS WebKit 5経路自動復旧基盤を実装
  *
  * Tier 1 基盤モジュール：GRAVITY iOS WebKit 最適化 Pure Web Audio API 動的音響エンジン
@@ -36,6 +37,11 @@ const PULSE_FILTER_HZ = 3600;
 /** PeriodicWave 生成時の高調波次数（NES 2A03 の倍音構造を忠実再現） */
 const PULSE_HARMONICS = 24;
 
+/** 爆発専用 2A03 LFSR 轟音バッファ長（秒）・同時発音上限・上書きクロスフェード（秒） */
+const EXPLOSION_LFSR_DURATION_SEC = 0.85;
+const MAX_EXPLOSION_VOICES = 2;
+const EXPLOSION_STEAL_FADE_SEC = 0.028;
+
 /** ペア／ソース別クールダウン（同時破壊・微振動連打の飽和を根絶） */
 const PAIR_COOLDOWN_MS = 650;
 const PAIR_MAP_PURGE_THRESHOLD = 200;
@@ -58,7 +64,7 @@ const BGM_WARN_PITCH_MUL = 1.059463; // 半音上げ予告（2^(1/12)）
 const MIN_INTERVAL_MS = Object.freeze({
   bombPlace: 45,
   fuseTick: 90,
-  explode: 40,
+  explode: 26,
   remoteClick: 55,
   brickBreak: 40,
   enemyKill: 45,
@@ -299,7 +305,7 @@ const BGM_TRACKS = Object.freeze({
 });
 
 /* ============================================================================
- * 2. 内部ステート（単一 AudioContext ＆ PeriodicWaveキャッシュ ＆ 5経路復旧監視）
+ * 2. 内部ステート（単一 AudioContext ＆ PeriodicWave / LFSR キャッシュ ＆ 5経路復旧監視）
  * ========================================================================== */
 
 let audioCtx = null;
@@ -307,11 +313,15 @@ let masterGain = null;
 let masterFilter = null;
 let masterCompressor = null;
 let noiseBuffer = null;
+let explosionLfsrBuffer = null;
 let silentUnlockBuffer = null;
 
 /** NES 2A03 パルス波 PeriodicWave キャッシュ（AudioContext 再構築時に必ず null リセット） */
 let pulse25Wave = null;
 let pulse125Wave = null;
+
+/** 爆発専用アクティブボイス管理（上限2ボイス・28msクロスフェード上書き用） */
+const activeExplosionVoices = [];
 
 let soundEnabled = false; // 第6章 6.1 厳守：起動時デフォルト OFF（未生成維持）
 let needsAudioRecovery = false;
@@ -349,7 +359,7 @@ const bgmState = {
 let recoveryListenersBound = false;
 
 /* ============================================================================
- * 3. 低レベル Web Audio ヘルパー（PeriodicWave・ノイズキャッシュ・安全ランプ）
+ * 3. 低レベル Web Audio ヘルパー（PeriodicWave・LFSR轟音キャッシュ・安全ランプ）
  * ========================================================================== */
 
 /**
@@ -459,6 +469,74 @@ function getCachedNoiseBuffer(ctx) {
   } catch (_err) {
     return null;
   }
+}
+
+/**
+ * NES 2A03 15-bit LFSR（bit0 ^ bit1 -> bit14）低クロック階段降下轟音バッファ（0.85s）を生成・キャッシュ
+ * 前半（0〜0.12s: 3523Hz）→ 中盤（0.12〜0.32s: 1761Hz）→ 後半（0.32〜0.85s: 880Hz→520Hz）へ階段降下
+ * @param {AudioContext} ctx
+ * @returns {AudioBuffer|null}
+ */
+function getCachedExplosionLfsrBuffer(ctx) {
+  if (!ctx) return null;
+  if (explosionLfsrBuffer && explosionLfsrBuffer.sampleRate === ctx.sampleRate) {
+    return explosionLfsrBuffer;
+  }
+  try {
+    const sampleRate = ctx.sampleRate || 44100;
+    const length = Math.floor(sampleRate * EXPLOSION_LFSR_DURATION_SEC);
+    const buffer = ctx.createBuffer(1, length, sampleRate);
+    const data = buffer.getChannelData(0);
+
+    let lfsr = 0x7fff;
+    let phaseAccum = 0;
+    let heldSample = 1.0;
+
+    for (let i = 0; i < length; i++) {
+      const sec = i / sampleRate;
+      let clockHz;
+      if (sec < 0.12) {
+        clockHz = 3523;
+      } else if (sec < 0.32) {
+        clockHz = 1761;
+      } else if (sec < 0.56) {
+        clockHz = 880;
+      } else {
+        clockHz = 520;
+      }
+
+      phaseAccum += clockHz / sampleRate;
+      if (phaseAccum >= 1.0) {
+        const steps = Math.floor(phaseAccum);
+        phaseAccum -= steps;
+        for (let s = 0; s < steps; s++) {
+          const feedback = (lfsr & 1) ^ ((lfsr >> 1) & 1);
+          lfsr = ((lfsr >> 1) | (feedback << 14)) & 0x7fff;
+          if (lfsr === 0) lfsr = 0x7fff;
+        }
+        heldSample = (lfsr & 1) ? 0.96 : -0.96;
+      }
+      data[i] = heldSample;
+    }
+
+    explosionLfsrBuffer = buffer;
+    return explosionLfsrBuffer;
+  } catch (_err) {
+    return null;
+  }
+}
+
+/**
+ * 稼働中の爆発ボイスをすべて安全に停止・解放する（離脱・ミュート・コンテキスト再構築用）
+ */
+function stopAllExplosionVoices() {
+  for (let i = activeExplosionVoices.length - 1; i >= 0; i--) {
+    const voice = activeExplosionVoices[i];
+    if (voice && typeof voice.forceStop === 'function') {
+      voice.forceStop();
+    }
+  }
+  activeExplosionVoices.length = 0;
 }
 
 /**
@@ -627,7 +705,7 @@ const bgmLoopHandle = Object.freeze({
  */
 function scheduleBgmStep(ctx, dest, track, stepIdx, noteTime, stepDur, isWarn) {
   const pitchMul = isWarn ? BGM_WARN_PITCH_MUL : 1.0;
-  const duckScale = Math.max(0.45, getSupportDuckingScale());
+  const duckScale = Math.max(0.36, getSupportDuckingScale());
   const stepLen = track.bass.length;
   const nextIdx = (stepIdx + 1) % stepLen;
 
@@ -813,7 +891,7 @@ export function syncBgm(opts = {}) {
  * ========================================================================== */
 
 /**
- * 稼働中の持続音ループをすべて即座に停止・解放
+ * 稼働中の持続音ループおよび爆発ボイスをすべて即座に停止・解放
  */
 export function stopAllLoops() {
   activeLoopHandles.forEach((handle) => {
@@ -824,10 +902,11 @@ export function stopAllLoops() {
     } catch (_e) {}
   });
   activeLoopHandles.clear();
+  stopAllExplosionVoices();
 }
 
 /**
- * 同期ハード初期化：旧 AudioContext と PeriodicWave キャッシュを安全破棄し、新規マスターバスを同期構築
+ * 同期ハード初期化：旧 AudioContext と PeriodicWave / LFSR キャッシュを安全破棄し、新規マスターバスを同期構築
  * ※必ずユーザー操作（touchstart / mousedown / click）の同期スタック内から呼ぶこと
  * @param {boolean} playConfirmTone ON ボタン押下時の専用確認音を鳴らすか
  * @returns {boolean}
@@ -845,6 +924,7 @@ function hardInitAudioContext(playConfirmTone = false) {
   masterFilter = null;
   masterCompressor = null;
   noiseBuffer = null;
+  explosionLfsrBuffer = null;
   silentUnlockBuffer = null;
   // 旧 AudioContext に紐づく PeriodicWave を確実に破棄（復帰時 InvalidStateError 完全防止）
   pulse25Wave = null;
@@ -886,9 +966,10 @@ function hardInitAudioContext(playConfirmTone = false) {
     masterFilter = lowpass;
     masterCompressor = compressor;
 
-    // 新規 AudioContext 用の 25% / 12.5% パルス波を1回だけ事前キャッシュ生成
+    // 新規 AudioContext 用の 25% / 12.5% パルス波および 2A03 LFSR 爆発轟音バッファを1回だけ事前キャッシュ生成
     pulse25Wave = buildPulsePeriodicWave(ctx, 0.25);
     pulse125Wave = buildPulsePeriodicWave(ctx, 0.125);
+    getCachedExplosionLfsrBuffer(ctx);
 
     const nowMs = nowWallMs();
     contextCreatedAtMs = nowMs;
@@ -1205,48 +1286,225 @@ export function playFuseTick(sourceKey = null) {
   scheduleNoise(a.ctx, a.dest, { filterType: 'bandpass', freq: 2600, endFreq: 1700, q: 2.0, duration: 0.030, attack: 0.002, gain: 0.085 * mul, startTime: t });
 }
 
-/** 3) 爆弾爆発（重低音直接設計：三角波 132→58Hz＋pulse25倍音＋ローパスFCノイズ・連鎖音程アクセント） */
+/**
+ * 3) 爆弾爆発（NES 2A03 15-bit LFSR 階段轟音＋DPCM風倍音補完重低音・4層ロングテール・2ボイス28ms上書き制御）
+ *    ※共通 collisionDensity 減衰から完全独立し、10連ドミノ誘爆でも爆竹化・コンプレッサー潰れゼロ
+ * @param {number} [chainDepth=0] 誘爆連鎖深度（深いほど低音深化＆ロングテール延長）
+ * @param {string|null} [sourceKey=null] 同一爆弾の重複発音防止キー
+ */
 export function playExplode(chainDepth = 0, sourceKey = null) {
   const a = getPlayableAudio();
   if (!a || !allowByTypeInterval('explode') || !allowByPairCooldown(sourceKey, 120)) return;
-  triggerLeadDucking(240);
-  const t = a.ctx.currentTime;
-  const scale = computeDensityGainScale();
-  const depthBoost = 1 + clamp(safeFinite(chainDepth, 0), 0, 5) * 0.045;
 
-  // 実効低音ボディ（高音折り返しなしの重厚設計）
-  scheduleTone(a.ctx, a.dest, {
-    type: 'triangle',
-    freq: 132 * depthBoost,
-    endFreq: 58,
-    duration: 0.26,
-    attack: 0.003,
-    gain: 0.30 * scale,
-    filterFreq: 880,
-    startTime: t
-  });
-  // FC 25%パルス倍音パンチ
-  scheduleTone(a.ctx, a.dest, {
-    type: 'pulse25',
-    freq: 196 * depthBoost,
-    endFreq: 74,
-    duration: 0.15,
-    attack: 0.002,
-    gain: 0.15 * scale,
-    filterFreq: 960,
-    startTime: t
-  });
-  // 爆風ローパスFCノイズ
-  scheduleNoise(a.ctx, a.dest, {
-    filterType: 'lowpass',
-    freq: 1750,
-    endFreq: 240,
-    q: 0.85,
-    duration: 0.25,
-    attack: 0.002,
-    gain: 0.28 * scale,
-    startTime: t
-  });
+  const ctx = a.ctx;
+  const lfsrBuf = getCachedExplosionLfsrBuffer(ctx) || getCachedNoiseBuffer(ctx);
+  if (!lfsrBuf) return;
+
+  triggerLeadDucking(340);
+
+  // 2ボイス上限制御：3発目発火時は最古ボイスを 28ms リニアクロスフェードで安全上書き
+  while (activeExplosionVoices.length >= MAX_EXPLOSION_VOICES) {
+    const oldest = activeExplosionVoices.shift();
+    if (oldest && typeof oldest.steal === 'function') {
+      oldest.steal(EXPLOSION_STEAL_FADE_SEC);
+    }
+  }
+
+  const t = ctx.currentTime;
+  const depth = clamp(Math.floor(safeFinite(chainDepth, 0)), 0, 6);
+  // Layer 4: 連鎖するほどピッチを低く太く（1.00 -> 0.86）、テールを延長（0.54s -> 0.66s）
+  const pitchMul = 1.0 - depth * 0.0233;
+  const tailDur = 0.54 + Math.min(depth, 5) * 0.024;
+  const voiceLevel = depth > 0 ? 0.94 : 1.0;
+
+  const voiceGain = ctx.createGain();
+  voiceGain.gain.setValueAtTime(voiceLevel, t);
+  voiceGain.connect(a.dest);
+
+  const voiceNodes = [voiceGain];
+  const voiceSources = [];
+
+  // --------------------------------------------------------------------------
+  // Layer 1: DPCM風重低音ボディ ＋ ミッシング・ファンダメンタル2倍音（iPhone小型スピーカー対応）
+  // --------------------------------------------------------------------------
+  const bodyDur = 0.445; // 3ms attack + 65ms hold + 0.377s tail
+  const bodyEnd = t + bodyDur;
+
+  const subOsc = ctx.createOscillator();
+  subOsc.type = 'triangle';
+  subOsc.frequency.setValueAtTime(Math.max(40, 145 * pitchMul), t);
+  subOsc.frequency.exponentialRampToValueAtTime(Math.max(40, 52 * pitchMul), bodyEnd);
+
+  const subGain = ctx.createGain();
+  subGain.gain.setValueAtTime(SAFE_EXP_FLOOR, t);
+  subGain.gain.linearRampToValueAtTime(0.36, t + 0.003);
+  subGain.gain.setValueAtTime(0.34, t + 0.068);
+  subGain.gain.exponentialRampToValueAtTime(SAFE_EXP_FLOOR, bodyEnd);
+
+  const subFilter = ctx.createBiquadFilter();
+  subFilter.type = 'lowpass';
+  subFilter.frequency.setValueAtTime(680, t);
+  subFilter.Q.setValueAtTime(0.9, t);
+
+  subOsc.connect(subFilter);
+  subFilter.connect(subGain);
+  subGain.connect(voiceGain);
+  voiceNodes.push(subOsc, subFilter, subGain);
+  voiceSources.push(subOsc);
+
+  // 2倍音（290 -> 104Hz・pulse25）：小型スピーカー上で豊かな低音錯覚（Missing Fundamental）を生成
+  const harmOsc = ctx.createOscillator();
+  const p25 = getCachedPulseWave(ctx, 'pulse25');
+  if (p25) {
+    harmOsc.setPeriodicWave(p25);
+  } else {
+    harmOsc.type = 'square';
+  }
+  harmOsc.frequency.setValueAtTime(Math.max(80, 290 * pitchMul), t);
+  harmOsc.frequency.exponentialRampToValueAtTime(Math.max(60, 104 * pitchMul), bodyEnd);
+
+  const harmFilter = ctx.createBiquadFilter();
+  harmFilter.type = 'lowpass';
+  harmFilter.frequency.setValueAtTime(680, t);
+  harmFilter.Q.setValueAtTime(0.85, t);
+
+  const harmGain = ctx.createGain();
+  harmGain.gain.setValueAtTime(SAFE_EXP_FLOOR, t);
+  harmGain.gain.linearRampToValueAtTime(0.22, t + 0.003);
+  harmGain.gain.setValueAtTime(0.20, t + 0.068);
+  harmGain.gain.exponentialRampToValueAtTime(SAFE_EXP_FLOOR, bodyEnd);
+
+  harmOsc.connect(harmFilter);
+  harmFilter.connect(harmGain);
+  harmGain.connect(voiceGain);
+  voiceNodes.push(harmOsc, harmFilter, harmGain);
+  voiceSources.push(harmOsc);
+
+  // --------------------------------------------------------------------------
+  // Layer 2: NES 2A03 15-bit LFSR 轟音本体（LPF 2800 -> 260Hz, Q=1.65, 95msホールド＋ロングテール）
+  // --------------------------------------------------------------------------
+  const roarEnd = t + tailDur;
+  const roarSrc = ctx.createBufferSource();
+  roarSrc.buffer = lfsrBuf;
+  const rateJitter = (Math.random() - 0.5) * 0.06;
+  roarSrc.playbackRate.setValueAtTime(clamp(1.01 - depth * 0.014 + rateJitter, 0.90, 1.05), t);
+
+  const roarFilter = ctx.createBiquadFilter();
+  roarFilter.type = 'lowpass';
+  roarFilter.frequency.setValueAtTime(2800, t);
+  roarFilter.frequency.exponentialRampToValueAtTime(260, roarEnd);
+  roarFilter.Q.setValueAtTime(1.65, t);
+
+  const roarGain = ctx.createGain();
+  const roarPeak = 0.40 + Math.min(depth, 4) * 0.015;
+  roarGain.gain.setValueAtTime(SAFE_EXP_FLOOR, t);
+  roarGain.gain.linearRampToValueAtTime(roarPeak, t + 0.003);
+  roarGain.gain.setValueAtTime(roarPeak * 0.92, t + 0.098);
+  roarGain.gain.exponentialRampToValueAtTime(SAFE_EXP_FLOOR, roarEnd);
+
+  roarSrc.connect(roarFilter);
+  roarFilter.connect(roarGain);
+  roarGain.connect(voiceGain);
+  voiceNodes.push(roarSrc, roarFilter, roarGain);
+  voiceSources.push(roarSrc);
+
+  // --------------------------------------------------------------------------
+  // Layer 3: 初期炸裂クラック（LFSR 先頭 45ms・BPF 1550Hz・Q=0.9：1発ごとのキレと輪郭分離）
+  // --------------------------------------------------------------------------
+  const crackDur = 0.052;
+  const crackEnd = t + crackDur;
+  const crackSrc = ctx.createBufferSource();
+  crackSrc.buffer = lfsrBuf;
+  crackSrc.playbackRate.setValueAtTime(clamp(1.05 + (Math.random() - 0.5) * 0.08, 0.96, 1.12), t);
+
+  const crackFilter = ctx.createBiquadFilter();
+  crackFilter.type = 'bandpass';
+  crackFilter.frequency.setValueAtTime(1550, t);
+  crackFilter.Q.setValueAtTime(0.9, t);
+
+  const crackGain = ctx.createGain();
+  crackGain.gain.setValueAtTime(SAFE_EXP_FLOOR, t);
+  crackGain.gain.linearRampToValueAtTime(0.28, t + 0.002);
+  crackGain.gain.exponentialRampToValueAtTime(SAFE_EXP_FLOOR, crackEnd);
+
+  crackSrc.connect(crackFilter);
+  crackFilter.connect(crackGain);
+  crackGain.connect(voiceGain);
+  voiceNodes.push(crackSrc, crackFilter, crackGain);
+  voiceSources.push(crackSrc);
+
+  // --------------------------------------------------------------------------
+  // ボイスライフサイクル管理（通常終了・28ms上書き終了・強制終了すべてで確実 disconnect）
+  // --------------------------------------------------------------------------
+  let cleaned = false;
+  let stealTimerId = null;
+
+  const cleanupVoice = () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (stealTimerId !== null) {
+      window.clearTimeout(stealTimerId);
+      stealTimerId = null;
+    }
+    const idx = activeExplosionVoices.indexOf(voiceHandle);
+    if (idx !== -1) {
+      activeExplosionVoices.splice(idx, 1);
+    }
+    for (let i = 0; i < voiceNodes.length; i++) {
+      try {
+        if (voiceNodes[i] && typeof voiceNodes[i].disconnect === 'function') {
+          voiceNodes[i].disconnect();
+        }
+      } catch (_e) {}
+    }
+  };
+
+  const stopSourcesAt = (stopTime) => {
+    for (let i = 0; i < voiceSources.length; i++) {
+      try {
+        voiceSources[i].stop(stopTime);
+      } catch (_e) {}
+    }
+  };
+
+  const voiceHandle = {
+    steal(fadeSec = EXPLOSION_STEAL_FADE_SEC) {
+      if (cleaned) return;
+      const now = ctx.currentTime;
+      const dur = Math.max(0.01, safeFinite(fadeSec, EXPLOSION_STEAL_FADE_SEC));
+      try {
+        const curGain = Math.max(SAFE_EXP_FLOOR, safeFinite(voiceGain.gain.value, voiceLevel));
+        voiceGain.gain.cancelScheduledValues(now);
+        voiceGain.gain.setValueAtTime(curGain, now);
+        voiceGain.gain.linearRampToValueAtTime(SAFE_EXP_FLOOR, now + dur);
+        stopSourcesAt(now + dur + 0.008);
+      } catch (_e) {}
+      if (stealTimerId === null && typeof window !== 'undefined') {
+        stealTimerId = window.setTimeout(cleanupVoice, Math.ceil((dur + 0.02) * 1000));
+      }
+    },
+    forceStop() {
+      if (cleaned) return;
+      try {
+        stopSourcesAt(ctx.currentTime);
+      } catch (_e) {}
+      cleanupVoice();
+    }
+  };
+
+  activeExplosionVoices.push(voiceHandle);
+
+  // 最長ノード（Layer 2 roarSrc）終了時に全ノードを一括解放
+  roarSrc.onended = cleanupVoice;
+
+  subOsc.start(t);
+  subOsc.stop(bodyEnd + 0.012);
+  harmOsc.start(t);
+  harmOsc.stop(bodyEnd + 0.012);
+  roarSrc.start(t);
+  roarSrc.stop(roarEnd + 0.014);
+  crackSrc.start(t);
+  crackSrc.stop(crackEnd + 0.010);
 }
 
 /** 4) リモコン起爆クリック音（鋭いFC 12.5%パルス電子スイッチ音） */

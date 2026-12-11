@@ -1,13 +1,13 @@
 /**
  * dom_ui.js
- * @version v2.3 (Offscreen Markers, 30FPS Mini-Radar & Hint Texts Removal - Phase U7)
+ * @version v2.4 (Free-Position Floating Joystick Layer Mount & Layout Bottom-Candidates Fix - Phase V8)
  * @changes
- *   - 不要となった上下オフスクリーン方向マーカーの SVG（SVG_ARROW_UP / SVG_ARROW_DOWN）・DOM（#offscreen-top / #offscreen-bottom）・キャッシュ（offscreenCache / _visZOut）・updateOffscreenIndicators() および専用インポート（gridToWorldZ / getVisibleZBounds / stageRuntime）を撤去
- *   - 不要となった右上 30FPS 縦型ミニレーダーの SVG（SVG_RADAR）・DOM（#radar-dock / #btn-radar / #radar-box / #radar-canvas）および uiRefs 参照を撤去
- *   - 開始待機モーダルのヒント説明文（#modal-desc）およびステージバナーのヒント・ネタバレ説明文（#stage-banner-sub）を非表示化し、シンプルなタイトル・ステージ見出し構成へ統一
- *   - 上記以外の本編上段30px HUD（ソロ＆マルチ対応）・高空弾幕コンテナ・大型仮想ジョグ＆A/Bボタン・ボトムシートメニュー・開始/ソロ/マルチ1〜4位リザルトモーダル・軽量デバッグ状態ブリッジ・3パスバッチDOMフローティング・8イベント安全タップ・updateLayout() は v2.2 のまま 100% 維持
+ *   - #controls-deck 内から固定 #jog-zone を撤去し、フリー位置フローティング仮想ジョグ用の独立レイヤー #floating-jog-layer（#jog-base / 4方向ドット / #jog-knob）をマウント＆ uiRefs.floatingJogLayer へ参照キャッシュ
+ *   - 【監査バグ修正】updateLayout() の bottomCandidates から uiRefs.jogZone / uiRefs.jogBase を除外し、フリー位置ジョグ操作中のリサイズや visualViewport 変化でも botOccPx およびカメラ視野が 0.0px ズレないよう保証
+ *   - 上記以外の本編上段30px HUD（ソロ＆マルチ対応）・高空弾幕コンテナ・固定A/Bボタン＆ユーティリティドック・ボトムシートメニュー・開始/ソロ/マルチ1〜4位リザルトモーダル・軽量デバッグ状態ブリッジ・3パスバッチDOMフローティング・8イベント安全タップは v2.3 のまま 100% 維持
  *
  * @history
+ *   - v2.3 (Phase U7): 不要となった上下オフスクリーン方向マーカーのSVG・DOM・updateOffscreenIndicators()、右上30FPSミニレーダーのSVG・DOM、および開始モーダル（#modal-desc）／ステージバナー（#stage-banner-sub）のヒント文を撤去・非表示化
  *   - v2.2 (Refactor Phase R4): debug_tools.js 移設分のデバッグ DOM/API および lobby_ui.js 移設分のロビー/待機室 DOM/API を除去し、軽量デバッグ状態ブリッジ（isDebugPanelOpen / setDebugPanelOpenState / uiRefs.btnDebug 枠）を残置してスリム化
  *   - v2.1 (Phase 32): Stage B マルチプレイロビー・マッチング待機室・マルチ1〜4位確定リザルトテーブル（showMultiResultModal）・スロット不変マルチHUD表示を追加
  *   - v2.0 (Phase 17): 縦型スクロールボンバーマン専用ゼロ絵文字SVG DOM・上段30px HUD差分更新・上下オフスクリーン方向マーカー・メニュー/レーダー/弾幕マウント・3パスバッチDOMフローティング・8イベント安全タップ・フル機能デバッグパネルを実装
@@ -190,8 +190,8 @@ export const uiRefs = {
   stageBannerCode: null,
   stageBannerSub: null,
   danmakuContainer: null,
+  floatingJogLayer: null,
   controlsDeckEl: null,
-  jogZone: null,
   jogBase: null,
   jogKnob: null,
   jogDotUp: null,
@@ -427,17 +427,19 @@ export function mountDOM() {
     // 高空4レーン弾幕チャットコンテナ
     '<div id="danmaku-container" aria-hidden="true"></div>' +
 
-    // 下段操作デッキ（左：大型仮想ジョグ / 右：A爆弾設置 ＆ Bリモコン起爆）
-    '<div id="controls-deck">' +
-      '<div id="jog-zone">' +
-        '<div id="jog-base">' +
-          '<span class="jog-dot jog-dot-up" id="jog-dot-up"></span>' +
-          '<span class="jog-dot jog-dot-down" id="jog-dot-down"></span>' +
-          '<span class="jog-dot jog-dot-left" id="jog-dot-left"></span>' +
-          '<span class="jog-dot jog-dot-right" id="jog-dot-right"></span>' +
-          '<div id="jog-knob"></div>' +
-        '</div>' +
+    // 画面全域フリー位置フローティング仮想ジョグレイヤー（z-index: 24・操作中のみ出現）
+    '<div id="floating-jog-layer" aria-hidden="true">' +
+      '<div id="jog-base">' +
+        '<span class="jog-dot jog-dot-up" id="jog-dot-up"></span>' +
+        '<span class="jog-dot jog-dot-down" id="jog-dot-down"></span>' +
+        '<span class="jog-dot jog-dot-left" id="jog-dot-left"></span>' +
+        '<span class="jog-dot jog-dot-right" id="jog-dot-right"></span>' +
+        '<div id="jog-knob"></div>' +
       '</div>' +
+    '</div>' +
+
+    // 下段操作デッキ（右下固定：A爆弾設置 ＆ Bリモコン起爆）
+    '<div id="controls-deck">' +
       '<div id="right-controls">' +
         '<div id="btn-remote" class="action-btn is-disabled" role="button" tabindex="0" aria-label="リモコン起爆">' +
           SVG_REMOTE_BTN +
@@ -493,8 +495,8 @@ export function mountDOM() {
   uiRefs.stageBannerCode = appRoot.querySelector('#stage-banner-code');
   uiRefs.stageBannerSub = appRoot.querySelector('#stage-banner-sub');
   uiRefs.danmakuContainer = appRoot.querySelector('#danmaku-container');
+  uiRefs.floatingJogLayer = appRoot.querySelector('#floating-jog-layer');
   uiRefs.controlsDeckEl = appRoot.querySelector('#controls-deck');
-  uiRefs.jogZone = appRoot.querySelector('#jog-zone');
   uiRefs.jogBase = appRoot.querySelector('#jog-base');
   uiRefs.jogKnob = appRoot.querySelector('#jog-knob');
   uiRefs.jogDotUp = appRoot.querySelector('#jog-dot-up');
@@ -1423,7 +1425,7 @@ export function clearFloatTexts() {
 /**
  * 画面サイズ・セーフエリア・HUD/操作部実測占有帯・3Dレンダラー・カメラを一括同期（完全機種非依存）
  * - キーボード展開中（INPUT / TEXTAREA フォーカス中）は Canvas 潰れ防止のため即スキップ
- * - #btn-debug は bottomCandidates から意図的に除外し、デバッグボタン有無でカメラ視野が変わらないことを保証
+ * - #btn-debug およびフローティングジョグは bottomCandidates から意図的に除外し、カメラ視野のズレ 0.0px を保証
  * @param {{onAfterResize?: (sizeChanged: boolean) => void}} [options]
  * @returns {boolean} 画面サイズが変化した場合 true
  */
@@ -1479,11 +1481,9 @@ export function updateLayout(options = {}) {
     topOccPx = topFallbackPx;
   }
 
-  // 下部占有帯（botOccPx）：#btn-debug を除外した下部操作部の最上端を実測
+  // 下部占有帯（botOccPx）：#btn-debug とフローティングジョグを除外した固定下部操作部の最上端を実測
   const bottomCandidates = [
     uiRefs.controlsDeckEl,
-    uiRefs.jogZone,
-    uiRefs.jogBase,
     uiRefs.rightControls,
     uiRefs.btnBomb,
     uiRefs.btnRemote,

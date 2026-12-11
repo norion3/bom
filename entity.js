@@ -1,13 +1,13 @@
 /**
  * entity.js
- * @version v2.2 (Bomberman 3-Phase Cross-Blast Heatwave Animation with Root-Pivot & Hint Float-Text Removal - Phase U4)
+ * @version v2.3 (Classic Bomberman 4-Step Crisp Blast Rhythm & 26Hz Det+1 Jagged Phase-Flip Flicker - Phase V6)
  * @changes
- *   - detonateBomb() の爆風生成で acquireBlastMesh(wx, wz, cellInfo.dirIdx, cellInfo.isEnd) を呼び出し、中心クロスハブ／中間連続丸みビーム／先端穂先チップの3種バリアント＆向きと完全連動
- *   - updateBlasts() の爆風アニメーションを「①距離ディレイ 0.008s 根元ピボット展開（0フレーム目 thick 0.55 開始→オーバーシュート 1.18）→ ②灼熱ピーク高速メラメラ脈動（52rad/s）→ ③長さ 1.00 固定・太さ細絞り収束（0.06）＋中心白熱衝撃波リング（0.40→1.40）」へ刷新し、千切れゼロの王道十字火炎を実現
- *   - プレイ中のヒント・ネタバレ系フローティング文字（EXIT FOUND! / EXIT OPEN! / TIME UP! PONTAN x10!）を撤去し、音と3Dビジュアルのみで直感伝達する初代ボンバーマン仕様へ統一
- *   - 上記以外のソロ全機能・マルチホスト権威/ゲスト描画分岐・対人自己判定主義・180秒決着判定・デバッグヘルパー3種は v2.1 のまま 100% 維持
+ *   - animateBlastMesh() を初代ボンバーマン実機リズム（4段階キレ：展開突き抜け → 極太ピーク → 中太ホールド → 長さ1.00固定1本線細絞り収束）および約 26Hz の det=+1 ギザギザ交互反転フリッカー（中間/先端: rotation.z = 0/π、中心: rotation.y = 0/π/2）へ刷新
+ *   - materials.js (v2.2) の不透明3層上下対称段差ジオメトリ（外<中<芯）と白衝撃リング廃止に完全整合し、heightScale を 0.45〜1.12 に保って全フレームでの段差コントラストと裏面カリングゼロを保証
+ *   - 上記 animateBlastMesh() 刷新以外の爆弾起爆・当たり判定・敵8種AI・時間/扉進行・マルチ決着判定・デバッグヘルパー3種は v2.2 のまま 100% 維持
  *
  * @history
+ *   - v2.2 (Phase U4): 3種3層十字爆風バリアント連動（acquireBlastMesh へ dirIdx / isEnd 渡し）・3フェーズ熱波＆中心衝撃リングアニメ刷新・ヒント系フローティング文字3種（EXIT FOUND! / EXIT OPEN! / TIME UP! PONTAN x10!）撤去を実装
  *   - v2.1 (Phase 30): Stage B マルチプレイ ホスト権威／ゲスト描画分岐・対人自己判定主義（hurtPlayerSlot / killerSlot 伝播）・マルチ敵最寄り追跡・180秒サバイバル/スコア1〜4位決着判定を実装
  *   - v2.0 (Phase 12): 縦型スクロールボンバーマン専用の爆弾・0.05sドミノ誘爆・十字爆風・ソフトレンガ・出口扉・敵8種AI（壁通過リフトアップ・ポンタン炎）・200秒ポンタン襲来・30秒無敵ボーナス面・デバッグ検証ヘルパー3種を実装
  *
@@ -742,11 +742,12 @@ function updateBombs(dt, isMulti, isMultiGuest) {
 }
 
 /**
- * 1セル分の3種3層十字爆風メッシュへ、ボンバーマン風3フェーズ熱波アニメーションを適用（ゼロアロケーション）
- * - フェーズ1 (p < 0.16): 距離ディレイ 0.008s 後に根元ピボット基準で高速突き抜け展開（thick 0.55→1.18, len 0.45→1.00）
- * - フェーズ2 (p < 0.62): 長さ 1.00 固定で高速メラメラ脈動（52rad/s）
- * - フェーズ3 (p >= 0.62): 長さ 1.00 固定のまま太さ軸のみを 0.06 へ鋭く細絞り収束（千切れ 0.000u）
- * - 中心クロスハブは起爆瞬間（p < 0.26）に白熱衝撃波リングを 0.40→1.40 へ拡大表示
+ * 1セル分の初代ボンバーマン忠実 3D ギザギザ十字爆風メッシュへ、実機リズムの4段階キレ＆約26Hz交互反転を適用（ゼロアロケーション）
+ * - 段階1 (p < 0.14): 距離ディレイ 0.008s 後に根元ピボット基準で鋭く突き抜け（len 0.50→1.00, thick 0.62→1.08）
+ * - 段階2 (p < 0.44): 極太ピーク＆約26Hz交互位相反転フリッカー（thick 1.12 / 1.04）
+ * - 段階3 (p < 0.72): 中太ホールド＆交互位相反転フリッカー（thick 0.86 / 0.78）
+ * - 段階4 (p >= 0.72): 長さ 1.00 固定のまま太さ軸のみを 1本線（0.12）へ鋭く細絞り収束（千切れ 0.000u）
+ * - 全反転を det=+1 回転（中間/先端: rotation.z = 0/π、中心: rotation.y = 0/π/2）で行い、裏面カリング消滅と上面段差崩れを完全防止
  *
  * @param {object} bl
  * @param {number} simTimeSec
@@ -762,28 +763,34 @@ function animateBlastMesh(bl, simTimeSec) {
   const effDuration = Math.max(0.05, maxLife - delay);
   const p = clamp((elapsed - delay) / effDuration, 0, 1);
 
+  // 初代実機風の約26Hz交互位相反転フラグ（セル位置ごとに位相をずらし生き生きと波打たせる）
+  const flipPhase = (Math.floor(simTimeSec * 26.0) + Math.floor(dist) + bl.col + bl.row) & 1;
+
   let thickScale = 1.0;
   let lenScale = 1.0;
 
-  if (p < 0.16) {
-    // ① 炸裂・突き抜け展開（出現0フレーム目から thick 0.55 / len 0.45 で描画し判定と同期）
-    const u = p / 0.16;
-    thickScale = 0.55 + u * 0.63; // 0.55 -> 1.18 オーバーシュート膨張
-    lenScale = 0.45 + u * 0.55;   // 0.45 -> 1.00 根元から先端へ突き抜け
-  } else if (p < 0.62) {
-    // ② 灼熱ピーク ＆ 高速メラメラ脈動
-    const flicker = Math.sin(simTimeSec * 52.0 + dist * 1.5 + (bl.col + bl.row) * 0.7) * 0.10;
-    thickScale = 1.02 + flicker;
+  if (p < 0.14) {
+    // ① 鋭い展開・突き抜け（出現0フレーム目から中太で描画し判定と視覚を同期）
+    const u = p / 0.14;
+    thickScale = 0.62 + u * 0.46; // 0.62 -> 1.08
+    lenScale = 0.50 + u * 0.50;   // 0.50 -> 1.00
+  } else if (p < 0.44) {
+    // ② 極太ピーク（初代最大膨張フレーム＋バチバチ反転脈動）
+    thickScale = flipPhase ? 1.12 : 1.04;
+    lenScale = 1.00;
+  } else if (p < 0.72) {
+    // ③ 中太ホールド（キレのある段差減衰＋バチバチ反転）
+    thickScale = flipPhase ? 0.86 : 0.78;
     lenScale = 1.00;
   } else {
-    // ③ 連結維持（長さ 1.00 固定）・太さ軸のみ鋭く細絞り収束
-    const u = (p - 0.62) / 0.38;
-    const ease = 1.0 - u;
-    thickScale = 0.06 + ease * ease * 0.96; // 1.02 -> 0.06
+    // ④ 連結維持（長さ 1.00 固定）・太さ軸のみを1本線（0.12）へ鋭く細絞り収束
+    const u = (p - 0.72) / 0.28;
+    thickScale = 0.12 + (1.0 - u) * 0.60; // 0.72 -> 0.12
     lenScale = 1.00;
   }
 
-  const heightScale = clamp(0.22 + thickScale * 0.78, 0.08, 1.18);
+  // 不透明3層上下対称段差（外 0.14 / 中 0.22 / 芯 0.28）が潰れない厚みスケール下限（0.45）を厳守
+  const heightScale = clamp(0.68 + thickScale * 0.32, 0.45, 1.12);
   const refs = mesh.userData && mesh.userData.blastRefs;
 
   if (!refs) {
@@ -795,26 +802,18 @@ function animateBlastMesh(bl, simTimeSec) {
 
   if (variant === 'center') {
     refs.center.scale.set(thickScale, heightScale, thickScale);
-    if (refs.ring) {
-      if (p < 0.26) {
-        const ru = p / 0.26;
-        const desiredRing = 0.40 + ru * 1.00; // 0.40 -> 1.40
-        const comp = desiredRing / Math.max(0.2, thickScale);
-        refs.ring.visible = true;
-        refs.ring.scale.set(comp, 1.0, comp);
-      } else {
-        refs.ring.visible = false;
-      }
-    }
+    refs.center.rotation.y = flipPhase ? Math.PI * 0.5 : 0;
   } else if (variant === 'tip') {
     refs.tipPivot.scale.set(thickScale, heightScale, lenScale);
+    refs.tipPivot.rotation.z = flipPhase ? Math.PI : 0;
   } else {
     refs.midPivot.scale.set(thickScale, heightScale, lenScale);
+    refs.midPivot.rotation.z = flipPhase ? Math.PI : 0;
   }
 }
 
 /**
- * 継続中の全十字爆風を更新（敵撃破＆連鎖倍率・対人自己判定主義プレイヤー被弾・3フェーズ熱波アニメ＆プール返却）
+ * 継続中の全十字爆風を更新（敵撃破＆連鎖倍率・対人自己判定主義プレイヤー被弾・初代実機4段階キレ＆26Hz反転アニメ＆プール返却）
  * @param {number} dt 秒
  * @param {boolean} isMulti
  * @param {boolean} isMultiGuest
@@ -909,7 +908,7 @@ function updateBlasts(dt, isMulti, isMultiGuest) {
       }
     }
 
-    // 4) 3種3層十字爆風メッシュの3フェーズ熱波＆中心衝撃リングアニメーション
+    // 4) 初代ボンバーマン忠実 3D ギザギザ十字爆風の4段階キレ＆26Hz交互反転アニメーション
     animateBlastMesh(bl, simTimeSec);
   }
 }

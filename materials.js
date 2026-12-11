@@ -1,13 +1,14 @@
 /**
  * materials.js
- * @version v2.1 (Bomberman 3-Variant Rounded 3-Layer Cross Blast Mesh, Depth-Safe RenderOrder & O(1) Variant Configurator - Phase U2)
+ * @version v2.2 (Classic Bomberman Jagged 3-Layer Opaque Cross Blast, Det+1 Flip Support & Uniform 4-Color Robot Emissive - Phase V3)
  * @changes
- *   - createBlastMesh() を従来の単一立方体から「①中心クロスハブ＋白熱衝撃リング（blast-center / blast-ring）」「②中間連続丸みビーム（blast-mid / 根元ピボット blast-mid-pivot・長さ 1.08u オーバーラップ）」「③先端丸み穂先チップ（blast-tip / 根元ピボット blast-tip-pivot）」の3種切替式へ刷新
- *   - 3層炎カラーを高コントラスト設計（外炎: 鮮烈紅赤 #ef4444 opacity 0.56・depthWrite:false・renderOrder 1 / 中炎: 鮮烈黄橙 #fbbf24 opacity 0.88・depthWrite:false・renderOrder 2 / 芯炎: 純白 #fffbeb 不透明・renderOrder 3）へ刷新し、十字交差・オーバーラップ部の Z ファイティングを完全防止
- *   - プール借り出し／返却時に O(1) で形状切替・DIRS_4[dirIdx].rotY 回転・ピボット＆衝撃リング初期化を行う configureBlastMeshVariant(mesh, dirIdx, isEnd) を追加
- *   - 上記爆風メッシュ刷新以外の全リソース・ロボット・敵8種・アイテム8種・爆弾・レンガ・扉・AnimController は v2.0 のまま 100% 維持
+ *   - createBlastMesh() を初代ボンバーマン忠実の 3D ギザギザ十字火炎（THREE.Shape + ExtrudeGeometry 共有キャッシュ・上下対称段差配置・不透明3層［外炎: 朱赤 #f9411b / 中炎: 山吹オレンジ #fbbf24 / 芯炎: 白熱クリーム #fffbeb］・全バリアント一律3メッシュ・白衝撃リング廃止）へ刷新し、半透明オーバードローを完全排除しつつ det=+1（rotation.z=π / rotation.y=π/2）交互反転フリッカーに対応
+ *   - configureBlastMeshVariant(mesh, dirIdx, isEnd) へ向き別微小Yオフセット（中心 +0.006 / 縦 +0.002 / 横 0.000）およびピボット回転・スケール初期化を追加し、十字交差・10連誘爆時の Z ファイティングを完全防止
+ *   - paintRobotMaterialInPlace() および createFallbackRobot() の自己発光強度を新4色パレット（YELLOW / CYAN / PINK / LIME）向けに emissiveIntensity: 0.20 へ均一化
+ *   - 上記以外の全キャッシュ・爆弾・ターゲットリング・レンガ・扉・敵8種・アイテム8種・オーラ・AnimController は v2.1 のまま 100% 維持
  *
  * @history
+ *   - v2.1 (Phase U2): ボンバーマン風3種切替式丸み3層十字爆風（中心ハブ＋衝撃リング／中間連続丸みビーム／先端丸み穂先チップ）および configureBlastMeshVariant() を実装
  *   - v2.0 (Phase 6): Three.js 単一エントリ・共有キャッシュ・disposeHierarchy・無改造 robo_model.glb 4色化＆3モーフ AnimController・かわいい敵8種・2層台座アイテム8種・爆弾/爆風/レンガ/扉工場を実装
  *
  * Tier 2 機構モジュール：Three.js 単一エントリ・GPUリソース共有キャッシュ・全3Dメッシュ生成工場
@@ -180,7 +181,7 @@ export function getParticleMaterial(colorHex) {
 }
 
 /* ============================================================================
- * 3. 爆弾・リモコンターゲットリング・ボンバーマン風 3種3層十字爆風メッシュ工場
+ * 3. 爆弾・リモコンターゲットリング・初代ボンバーマン忠実 3D ギザギザ十字爆風メッシュ工場
  * ========================================================================== */
 
 /**
@@ -298,122 +299,182 @@ export function createRemoteTargetRingMesh() {
 }
 
 /**
- * 3) ボンバーマン風 3種切替式・高コントラスト3層十字爆風1セル分メッシュ生成（プール64枠用・全共有リソース）
- * - ① blast-center: 中心クロスハブ（丸み3層爆発コア球＋4方向極太ジョイント＋白熱衝撃リング）
- * - ② blast-mid:    中間連続丸みビーム（根元ピボット z=-0.54 基準・長さ 1.08u オーバーラップで隙間 0.000u）
- * - ③ blast-tip:    先端丸み穂先チップ（根元ピボット z=-0.54 基準・テーパー円筒＋丸み先端球）
- * - 全透過層へ depthWrite:false ＆ renderOrder（外1→中2→芯3→衝撃リング4）を設定し Z ファイティング完全防止
+ * 2D Shape を上下対称（Y ∈ [-depth/2, +depth/2]）の水平 ExtrudeGeometry へ変換する内部ヘルパー
+ * - shape.x → ローカル X（横幅）
+ * - shape.y → ローカル +Z（進行方向）
+ * - 押し出し厚み depth → ローカル Y 対称（rotation.z = Math.PI 反転でも上面段差・法線・det=+1 を完全維持）
+ * @param {THREE.Shape} shape
+ * @param {number} depth
+ * @returns {THREE.ExtrudeGeometry}
+ */
+function extrudeSymmetricHorizontal(shape, depth) {
+  const g = new THREE.ExtrudeGeometry(shape, {
+    depth,
+    bevelEnabled: false,
+    curveSegments: 1,
+    steps: 1
+  });
+  g.translate(0, 0, -depth * 0.5);
+  g.rotateX(Math.PI / 2);
+  g.computeVertexNormals();
+  return g;
+}
+
+/**
+ * ① 中心クロスハブ用 2D ギザギザ十字シェイプを生成（反時計回り・自己交差ゼロ）
+ * 第1/3象限と第2/4象限の斜め小スパイク長に微小非対称性を持たせ、rotation.y=π/2 で中心炎が躍動
+ * @param {number} armHalf 腕の半幅（中間リボン根元と完全一致）
+ * @param {number} armReach 腕の長さ（0.54u で隣セルと 0.08u オーバーラップ）
+ * @param {number} cornerIn 内角位置
+ * @param {number} cornerOut 斜め45度スパイク先端位置
+ * @returns {THREE.Shape}
+ */
+function buildBlastCenterShape(armHalf, armReach, cornerIn, cornerOut) {
+  const altOut = cornerOut * 0.88;
+  const s = new THREE.Shape();
+  s.moveTo(armReach, -armHalf);
+  s.lineTo(armReach, armHalf);
+  // 第1象限 (+X, +Y)
+  s.lineTo(cornerIn, armHalf);
+  s.lineTo(cornerOut, cornerOut);
+  s.lineTo(armHalf, cornerIn);
+  // 上腕
+  s.lineTo(armHalf, armReach);
+  s.lineTo(-armHalf, armReach);
+  // 第2象限 (-X, +Y)
+  s.lineTo(-armHalf, cornerIn);
+  s.lineTo(-altOut, altOut);
+  s.lineTo(-cornerIn, armHalf);
+  // 左腕
+  s.lineTo(-armReach, armHalf);
+  s.lineTo(-armReach, -armHalf);
+  // 第3象限 (-X, -Y)
+  s.lineTo(-cornerIn, -armHalf);
+  s.lineTo(-cornerOut, -cornerOut);
+  s.lineTo(-armHalf, -cornerIn);
+  // 下腕
+  s.lineTo(-armHalf, -armReach);
+  s.lineTo(armHalf, -armReach);
+  // 第4象限 (+X, -Y)
+  s.lineTo(armHalf, -cornerIn);
+  s.lineTo(altOut, -altOut);
+  s.lineTo(cornerIn, -armHalf);
+  s.closePath();
+  return s;
+}
+
+/**
+ * ② 中間連続ギザギザリボン用 2D シェイプを生成（y ∈ [0, 1.08]・左右半周期ズレ鋸歯ヒレ）
+ * rotation.z = Math.PI 反転時に左右のギザギザ炎ヒレが交互に波打つ初代ボンバーマン仕様
+ * @param {number} baseHalf 根元・接続端の半幅
+ * @param {number} spikeHalf 鋸歯の山の半幅
+ * @param {number} valleyHalf 鋸歯の谷の半幅
+ * @returns {THREE.Shape}
+ */
+function buildBlastMidShape(baseHalf, spikeHalf, valleyHalf) {
+  const s = new THREE.Shape();
+  s.moveTo(-baseHalf, 0);
+  s.lineTo(baseHalf, 0);
+  // 右辺（y 単調増加）
+  s.lineTo(spikeHalf, 0.24);
+  s.lineTo(valleyHalf, 0.48);
+  s.lineTo(spikeHalf * 0.96, 0.72);
+  s.lineTo(valleyHalf, 0.94);
+  s.lineTo(baseHalf, 1.08);
+  // 左辺（y 単調減少・右辺と半周期ズレ）
+  s.lineTo(-baseHalf, 1.08);
+  s.lineTo(-spikeHalf * 0.96, 0.88);
+  s.lineTo(-valleyHalf, 0.64);
+  s.lineTo(-spikeHalf, 0.40);
+  s.lineTo(-valleyHalf, 0.16);
+  s.closePath();
+  return s;
+}
+
+/**
+ * ③ 先端鋭角槍先チップ用 2D シェイプを生成（y ∈ [0, tipLen]・左右非対称鋸歯＋鋭角先端）
+ * @param {number} baseHalf 根元接続端の半幅（中間リボンと完全一致）
+ * @param {number} spikeHalf 鋸歯の山の半幅
+ * @param {number} valleyHalf 鋸歯の谷の半幅
+ * @param {number} tipLen 根元からの槍先到達長
+ * @returns {THREE.Shape}
+ */
+function buildBlastTipShape(baseHalf, spikeHalf, valleyHalf, tipLen) {
+  const s = new THREE.Shape();
+  s.moveTo(-baseHalf, 0);
+  s.lineTo(baseHalf, 0);
+  // 右辺（鋭角槍先へ収束）
+  s.lineTo(spikeHalf, tipLen * 0.24);
+  s.lineTo(valleyHalf * 0.94, tipLen * 0.46);
+  s.lineTo(spikeHalf * 0.74, tipLen * 0.66);
+  s.lineTo(valleyHalf * 0.45, tipLen * 0.82);
+  s.lineTo(0, tipLen);
+  // 左辺（右辺と半周期ズレ）
+  s.lineTo(-spikeHalf * 0.56, tipLen * 0.76);
+  s.lineTo(-valleyHalf * 0.82, tipLen * 0.58);
+  s.lineTo(-spikeHalf * 0.92, tipLen * 0.36);
+  s.lineTo(-valleyHalf, tipLen * 0.16);
+  s.closePath();
+  return s;
+}
+
+/**
+ * 3) 初代ボンバーマン忠実 3種切替式・不透明3層ギザギザ十字爆風1セル分メッシュ生成（全共有リソース）
+ * - ① blast-center: 鋭角ギザギザクロスハブ（外・中・芯 3メッシュ）
+ * - ② blast-mid:    ギザギザ鋸歯ヒレ付き連続リボン（根元ピボット z=-0.54 基準・長さ 1.08u・3メッシュ）
+ * - ③ blast-tip:    ギザギザ鋸歯＋鋭角槍先チップ（根元ピボット z=-0.54 基準・3メッシュ）
+ * - 全3層不透明（transparent:false）＋上下対称厚み段差（外 0.14 / 中 0.22 / 芯 0.28）により、
+ *   半透明オーバードローゼロ ＆ rotation.z=π 反転（det=+1）時も上面段差（外<中<芯）と法線を完全保持
  *
  * @returns {THREE.Group}
  */
 export function createBlastMesh() {
   const group = new THREE.Group();
 
-  // --- 3層高コントラスト共有マテリアル（レンガ色と明確分離＋深度競合ゼロ） ---
-  const outerMat = getSharedBasicMat('blast_v2_outer_red', {
-    color: 0xef4444,
-    transparent: true,
-    opacity: 0.56,
-    depthWrite: false
+  // --- 初代ファミコン忠実・不透明高コントラスト3層マテリアル（深緑床と一切濁らない発色） ---
+  const outerMat = getSharedBasicMat('blast_v3_outer_red', {
+    color: 0xf9411b,
+    transparent: false
   });
-  const midMat = getSharedBasicMat('blast_v2_mid_amber', {
+  const midMat = getSharedBasicMat('blast_v3_mid_orange', {
     color: 0xfbbf24,
-    transparent: true,
-    opacity: 0.88,
-    depthWrite: false
+    transparent: false
   });
-  const coreMat = getSharedBasicMat('blast_v2_core_white', {
+  const coreMat = getSharedBasicMat('blast_v3_core_cream', {
     color: 0xfffbeb,
-    transparent: false,
-    depthWrite: true
-  });
-  const ringMat = getSharedBasicMat('blast_v2_shock_ring', {
-    color: 0xfffbeb,
-    transparent: true,
-    opacity: 0.84,
-    depthWrite: false
+    transparent: false
   });
 
-  const addLayerMesh = (parent, geo, mat, order, yPos = 0, zPos = 0, sy = 0.78) => {
-    const m = new THREE.Mesh(geo, mat);
-    m.renderOrder = order;
-    m.position.set(0, yPos, zPos);
-    m.scale.set(1, sy, 1);
-    parent.add(m);
-    return m;
-  };
-
-  const BEAM_Y = 0.36;
+  // 上下対称厚み（BEAM_Y=0.30 基準で上面高さ：外 0.37 / 中 0.41 / 芯 0.44）
+  const BEAM_Y = 0.30;
+  const DEPTH_OUTER = 0.14;
+  const DEPTH_MID = 0.22;
+  const DEPTH_CORE = 0.28;
 
   // --------------------------------------------------------------------------
-  // ① 中心クロスハブ（dirIdx === -1）
+  // ① 中心クロスハブ（dirIdx === -1：3メッシュのみ）
   // --------------------------------------------------------------------------
   const centerGroup = new THREE.Group();
   centerGroup.name = 'blast-center';
+  centerGroup.position.set(0, BEAM_Y, 0);
 
-  const coreSphereOuter = getSharedGeometry('blast_c_sph_o', () => new THREE.SphereGeometry(0.48, 14, 10));
-  const coreSphereMid = getSharedGeometry('blast_c_sph_m', () => new THREE.SphereGeometry(0.35, 12, 10));
-  const coreSphereIn = getSharedGeometry('blast_c_sph_c', () => new THREE.SphereGeometry(0.21, 10, 8));
+  const centerOuterGeo = getSharedGeometry('blast_v3_c_o', () =>
+    extrudeSymmetricHorizontal(buildBlastCenterShape(0.36, 0.54, 0.38, 0.48), DEPTH_OUTER)
+  );
+  const centerMidGeo = getSharedGeometry('blast_v3_c_m', () =>
+    extrudeSymmetricHorizontal(buildBlastCenterShape(0.24, 0.54, 0.28, 0.37), DEPTH_MID)
+  );
+  const centerCoreGeo = getSharedGeometry('blast_v3_c_c', () =>
+    extrudeSymmetricHorizontal(buildBlastCenterShape(0.12, 0.54, 0.16, 0.23), DEPTH_CORE)
+  );
 
-  addLayerMesh(centerGroup, coreSphereOuter, outerMat, 1, BEAM_Y, 0, 0.78);
-  addLayerMesh(centerGroup, coreSphereMid, midMat, 2, BEAM_Y, 0, 0.78);
-  addLayerMesh(centerGroup, coreSphereIn, coreMat, 3, BEAM_Y, 0, 0.78);
-
-  // 4方向の根元を隙間なく繋ぐ極太クロスジョイント（Z軸＆X軸）
-  const jointZOuter = getSharedGeometry('blast_j_z_o', () => {
-    const g = new THREE.CylinderGeometry(0.43, 0.43, 1.06, 12);
-    g.rotateX(Math.PI / 2);
-    return g;
-  });
-  const jointZMid = getSharedGeometry('blast_j_z_m', () => {
-    const g = new THREE.CylinderGeometry(0.31, 0.31, 1.06, 10);
-    g.rotateX(Math.PI / 2);
-    return g;
-  });
-  const jointZCore = getSharedGeometry('blast_j_z_c', () => {
-    const g = new THREE.CylinderGeometry(0.17, 0.17, 1.06, 8);
-    g.rotateX(Math.PI / 2);
-    return g;
-  });
-  const jointXOuter = getSharedGeometry('blast_j_x_o', () => {
-    const g = new THREE.CylinderGeometry(0.43, 0.43, 1.06, 12);
-    g.rotateZ(Math.PI / 2);
-    return g;
-  });
-  const jointXMid = getSharedGeometry('blast_j_x_m', () => {
-    const g = new THREE.CylinderGeometry(0.31, 0.31, 1.06, 10);
-    g.rotateZ(Math.PI / 2);
-    return g;
-  });
-  const jointXCore = getSharedGeometry('blast_j_x_c', () => {
-    const g = new THREE.CylinderGeometry(0.17, 0.17, 1.06, 8);
-    g.rotateZ(Math.PI / 2);
-    return g;
-  });
-
-  addLayerMesh(centerGroup, jointZOuter, outerMat, 1, BEAM_Y, 0, 0.78);
-  addLayerMesh(centerGroup, jointXOuter, outerMat, 1, BEAM_Y, 0, 0.78);
-  addLayerMesh(centerGroup, jointZMid, midMat, 2, BEAM_Y, 0, 0.78);
-  addLayerMesh(centerGroup, jointXMid, midMat, 2, BEAM_Y, 0, 0.78);
-  addLayerMesh(centerGroup, jointZCore, coreMat, 3, BEAM_Y, 0, 0.78);
-  addLayerMesh(centerGroup, jointXCore, coreMat, 3, BEAM_Y, 0, 0.78);
-
-  // 起爆瞬間のみ広がる白熱衝撃波リング
-  const shockRingGeo = getSharedGeometry('blast_shock_torus', () => {
-    const g = new THREE.TorusGeometry(0.44, 0.058, 8, 24);
-    g.rotateX(Math.PI / 2);
-    return g;
-  });
-  const ringMesh = new THREE.Mesh(shockRingGeo, ringMat);
-  ringMesh.name = 'blast-ring';
-  ringMesh.renderOrder = 4;
-  ringMesh.position.y = BEAM_Y;
-  centerGroup.add(ringMesh);
-
+  centerGroup.add(new THREE.Mesh(centerOuterGeo, outerMat));
+  centerGroup.add(new THREE.Mesh(centerMidGeo, midMat));
+  centerGroup.add(new THREE.Mesh(centerCoreGeo, coreMat));
   group.add(centerGroup);
 
   // --------------------------------------------------------------------------
-  // ② 中間連続丸みビーム（dirIdx >= 0 && !isEnd：根元ピボット z = -0.54 基準）
+  // ② 中間連続ギザギザリボン（dirIdx >= 0 && !isEnd：根元ピボット z = -0.54・3メッシュのみ）
   // --------------------------------------------------------------------------
   const midGroup = new THREE.Group();
   midGroup.name = 'blast-mid';
@@ -422,36 +483,26 @@ export function createBlastMesh() {
   midPivot.name = 'blast-mid-pivot';
   midPivot.position.set(0, BEAM_Y, -0.54);
 
-  const midCylOuter = getSharedGeometry('blast_m_cyl_o', () => {
-    const g = new THREE.CylinderGeometry(0.43, 0.43, 1.08, 12);
-    g.rotateX(Math.PI / 2);
-    g.translate(0, 0, 0.54);
-    return g;
-  });
-  const midCylMid = getSharedGeometry('blast_m_cyl_m', () => {
-    const g = new THREE.CylinderGeometry(0.31, 0.31, 1.08, 10);
-    g.rotateX(Math.PI / 2);
-    g.translate(0, 0, 0.54);
-    return g;
-  });
-  const midCylCore = getSharedGeometry('blast_m_cyl_c', () => {
-    const g = new THREE.CylinderGeometry(0.17, 0.17, 1.08, 8);
-    g.rotateX(Math.PI / 2);
-    g.translate(0, 0, 0.54);
-    return g;
-  });
+  const midOuterGeo = getSharedGeometry('blast_v3_m_o', () =>
+    extrudeSymmetricHorizontal(buildBlastMidShape(0.36, 0.46, 0.28), DEPTH_OUTER)
+  );
+  const midMidGeo = getSharedGeometry('blast_v3_m_m', () =>
+    extrudeSymmetricHorizontal(buildBlastMidShape(0.24, 0.33, 0.18), DEPTH_MID)
+  );
+  const midCoreGeo = getSharedGeometry('blast_v3_m_c', () =>
+    extrudeSymmetricHorizontal(buildBlastMidShape(0.12, 0.16, 0.09), DEPTH_CORE)
+  );
 
-  addLayerMesh(midPivot, midCylOuter, outerMat, 1, 0, 0, 0.78);
-  addLayerMesh(midPivot, midCylMid, midMat, 2, 0, 0, 0.78);
-  addLayerMesh(midPivot, midCylCore, coreMat, 3, 0, 0, 0.78);
+  midPivot.add(new THREE.Mesh(midOuterGeo, outerMat));
+  midPivot.add(new THREE.Mesh(midMidGeo, midMat));
+  midPivot.add(new THREE.Mesh(midCoreGeo, coreMat));
 
   midGroup.add(midPivot);
   midGroup.visible = false;
   group.add(midGroup);
 
   // --------------------------------------------------------------------------
-  // ③ 先端丸み穂先チップ（dirIdx >= 0 && isEnd：根元ピボット z = -0.54 基準）
-  //    根元断面は中間ビームと完全一致（0.43 / 0.31 / 0.17）→ 先端へ丸く収束
+  // ③ 先端鋭角槍先チップ（dirIdx >= 0 && isEnd：根元ピボット z = -0.54・3メッシュのみ）
   // --------------------------------------------------------------------------
   const tipGroup = new THREE.Group();
   tipGroup.name = 'blast-tip';
@@ -460,49 +511,19 @@ export function createBlastMesh() {
   tipPivot.name = 'blast-tip-pivot';
   tipPivot.position.set(0, BEAM_Y, -0.54);
 
-  // テーパー本体（+Y=top が rotateX(+PI/2) で +Z=先端、-Y=bottom が -Z=根元へ一致）
-  const tipBodyOuter = getSharedGeometry('blast_t_cyl_o', () => {
-    const g = new THREE.CylinderGeometry(0.28, 0.43, 0.64, 12);
-    g.rotateX(Math.PI / 2);
-    g.translate(0, 0, 0.32);
-    return g;
-  });
-  const tipCapOuter = getSharedGeometry('blast_t_cap_o', () => {
-    const g = new THREE.SphereGeometry(0.28, 12, 10);
-    g.translate(0, 0, 0.64);
-    return g;
-  });
+  const tipOuterGeo = getSharedGeometry('blast_v3_t_o', () =>
+    extrudeSymmetricHorizontal(buildBlastTipShape(0.36, 0.45, 0.28, 1.00), DEPTH_OUTER)
+  );
+  const tipMidGeo = getSharedGeometry('blast_v3_t_m', () =>
+    extrudeSymmetricHorizontal(buildBlastTipShape(0.24, 0.32, 0.18, 0.90), DEPTH_MID)
+  );
+  const tipCoreGeo = getSharedGeometry('blast_v3_t_c', () =>
+    extrudeSymmetricHorizontal(buildBlastTipShape(0.12, 0.16, 0.09, 0.78), DEPTH_CORE)
+  );
 
-  const tipBodyMid = getSharedGeometry('blast_t_cyl_m', () => {
-    const g = new THREE.CylinderGeometry(0.19, 0.31, 0.64, 10);
-    g.rotateX(Math.PI / 2);
-    g.translate(0, 0, 0.32);
-    return g;
-  });
-  const tipCapMid = getSharedGeometry('blast_t_cap_m', () => {
-    const g = new THREE.SphereGeometry(0.19, 10, 8);
-    g.translate(0, 0, 0.64);
-    return g;
-  });
-
-  const tipBodyCore = getSharedGeometry('blast_t_cyl_c', () => {
-    const g = new THREE.CylinderGeometry(0.10, 0.17, 0.58, 8);
-    g.rotateX(Math.PI / 2);
-    g.translate(0, 0, 0.29);
-    return g;
-  });
-  const tipCapCore = getSharedGeometry('blast_t_cap_c', () => {
-    const g = new THREE.SphereGeometry(0.10, 8, 8);
-    g.translate(0, 0, 0.58);
-    return g;
-  });
-
-  addLayerMesh(tipPivot, tipBodyOuter, outerMat, 1, 0, 0, 0.78);
-  addLayerMesh(tipPivot, tipCapOuter, outerMat, 1, 0, 0, 0.78);
-  addLayerMesh(tipPivot, tipBodyMid, midMat, 2, 0, 0, 0.78);
-  addLayerMesh(tipPivot, tipCapMid, midMat, 2, 0, 0, 0.78);
-  addLayerMesh(tipPivot, tipBodyCore, coreMat, 3, 0, 0, 0.78);
-  addLayerMesh(tipPivot, tipCapCore, coreMat, 3, 0, 0, 0.78);
+  tipPivot.add(new THREE.Mesh(tipOuterGeo, outerMat));
+  tipPivot.add(new THREE.Mesh(tipMidGeo, midMat));
+  tipPivot.add(new THREE.Mesh(tipCoreGeo, coreMat));
 
   tipGroup.add(tipPivot);
   tipGroup.visible = false;
@@ -511,7 +532,7 @@ export function createBlastMesh() {
   // 毎フレームのアニメーション更新を O(1)・ゼロ検索で行うための直接参照キャッシュ
   group.userData.blastRefs = {
     center: centerGroup,
-    ring: ringMesh,
+    ring: null,
     mid: midGroup,
     midPivot,
     tip: tipGroup,
@@ -523,7 +544,8 @@ export function createBlastMesh() {
 }
 
 /**
- * プールから借り出した爆風メッシュの形状バリアント（中心／中間／先端）と向きを O(1) で設定
+ * プールから借り出した爆風メッシュの形状バリアント（中心／中間／先端）・向き・Zファイティング防止用
+ * 向き別微小Yオフセット（中心 +0.006 / 縦 +0.002 / 横 0.000）を O(1) で設定
  * @param {THREE.Group|null} mesh
  * @param {number} [dirIdx=-1] -1:中心 / 0:上 / 1:下 / 2:左 / 3:右（DIRS_4 準拠）
  * @param {boolean} [isEnd=false] 爆風先端セルの場合 true
@@ -543,19 +565,21 @@ export function configureBlastMeshVariant(mesh, dirIdx = -1, isEnd = false) {
 
   mesh.scale.set(1, 1, 1);
   refs.center.scale.set(1, 1, 1);
+  refs.center.rotation.set(0, 0, 0);
   refs.midPivot.scale.set(1, 1, 1);
+  refs.midPivot.rotation.set(0, 0, 0);
   refs.tipPivot.scale.set(1, 1, 1);
-
-  if (refs.ring) {
-    refs.ring.visible = isCenter;
-    refs.ring.scale.set(0.4, 1, 0.4);
-  }
+  refs.tipPivot.rotation.set(0, 0, 0);
 
   if (isCenter) {
+    mesh.position.y = 0.006;
     mesh.rotation.set(0, 0, 0);
     mesh.userData.blastVariant = 'center';
   } else {
-    const dir = DIRS_4[clamp(Math.floor(dirIdx), 0, DIRS_4.length - 1)] || DIRS_4[0];
+    const safeDirIdx = clamp(Math.floor(dirIdx), 0, DIRS_4.length - 1);
+    const dir = DIRS_4[safeDirIdx] || DIRS_4[0];
+    // 縦方向(0:上, 1:下)と横方向(2:左, 3:右)で微小Y段差を設け、十字交差・誘爆時の面競合をゼロ化
+    mesh.position.y = (safeDirIdx === 0 || safeDirIdx === 1) ? 0.002 : 0.0;
     mesh.rotation.set(0, dir.rotY, 0);
     mesh.userData.blastVariant = isTip ? 'tip' : 'mid';
   }
@@ -1363,7 +1387,7 @@ export function createPlayerAuraMesh() {
 }
 
 /**
- * GLTF 読み込み失敗／タイムアウト時でも確実に遊べる簡易フォールバックロボット生成（4色対応）
+ * GLTF 読み込み失敗／タイムアウト時でも確実に遊べる簡易フォールバックロボット生成（新4色対応）
  * @param {number} [colorIdx=0]
  * @returns {THREE.Group}
  */
@@ -1373,7 +1397,7 @@ export function createFallbackRobot(colorIdx = 0) {
   const mainMat = new THREE.MeshStandardMaterial({
     color: pal.mainHex,
     emissive: pal.emissiveHex,
-    emissiveIntensity: 0.14,
+    emissiveIntensity: 0.20,
     roughness: 0.35,
     metalness: 0.32
   });
@@ -1446,7 +1470,7 @@ function classifyRobotMaterial(mat) {
 }
 
 /**
- * 1個のクローン済みロボットマテリアルへ指定カラーパレットをインプレース適用
+ * 1個のクローン済みロボットマテリアルへ指定カラーパレットをインプレース適用（新4色均一発色）
  * @param {THREE.Material} mat
  * @param {Readonly<typeof ROBOT_COLORS[0]>} pal
  */
@@ -1459,7 +1483,7 @@ function paintRobotMaterialInPlace(mat, pal) {
     if (mat.color) mat.color.setHex(pal.mainHex);
     if (mat.emissive) {
       mat.emissive.setHex(pal.emissiveHex);
-      mat.emissiveIntensity = pal.id === 0 ? 0.12 : 0.18;
+      mat.emissiveIntensity = 0.20;
     }
     if (typeof mat.roughness === 'number') mat.roughness = 0.34;
     if (typeof mat.metalness === 'number') mat.metalness = 0.28;
@@ -1474,7 +1498,7 @@ function paintRobotMaterialInPlace(mat, pal) {
 }
 
 /**
- * 無改造 robo_model.glb を4色パレット（0:白 / 1:赤 / 2:青 / 3:緑）へ初期クローン着色する
+ * 無改造 robo_model.glb を高視認性4色パレット（0:黄 / 1:シアン / 2:ピンク / 3:ライム）へ初期クローン着色する
  * @param {THREE.Object3D} model
  * @param {number} [colorIdx=0]
  */

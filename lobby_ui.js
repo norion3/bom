@@ -1,11 +1,12 @@
 /**
  * lobby_ui.js
- * @version v1.0 (Standalone Multi-Player Lobby & Waiting-Room UI Extraction - Refactor Phase R2)
+ * @version v1.1 (Waiting Room Color Label Fallback Alignment to New Palette 'YELLOW' - Phase V10)
  * @changes
- *   - style.js (v2.1) セクション15-1〜15-3（#entry-shield / #lobby-overlay / #waiting-overlay）およびセクション14内の小画面調整CSSを #bomber-lobby-styles として自己完結注入する injectLobbyStyles() へ分離
- *   - 旧 style.js (v2.1) で小画面 @media が .lobby-card 等の通常定義より前に配置されていたカスケード順序を是正し、基本スタイル定義の末尾へ @media (max-width: 380px) / @media (max-height: 560px) を配置
- *   - dom_ui.js (v2.1) からロビー＆待機室の自前SVG・DOMマークアップ・mountLobbyUI(appRoot)・iOSラバーバンド遮断・表示切替＆4スロット差分更新API（showLobbyOverlay / hideLobbyOverlay / showWaitingOverlay / hideWaitingOverlay / updateWaitingMembersUI / setWaitingHostControls）を完全移設
- *   - boot.js / net_lobby_hooks.js が参照する全DOM ID（#lobby-greeting / #btn-lobby-public / #btn-lobby-private / #btn-refresh-rooms / #room-list-container / #btn-waiting-start / #btn-waiting-exit）を 100% 維持（循環参照ゼロ・backdrop-filter 0箇所・絵文字 0）
+ *   - updateWaitingMembersUI() 内の待機室スロット表示用カラー名フォールバックを、高視認性新4色パレット（constants.js v2.1: YELLOW / CYAN / PINK / LIME）の先頭に合わせて 'WHITE' → 'YELLOW' へ整合
+ *   - ヘッダーへ @history 来歴セクションを追加（上記以外のロビー＆待機室スタイル注入・DOMマウント・表示切替・4スロット差分更新ロジックは v1.0 のまま 100% 維持）
+ *
+ * @history
+ *   - v1.0 (Refactor Phase R2): style.js / dom_ui.js に混在していた EntryShield・ロビー・待機室UI（#bomber-lobby-styles・小画面@media順序是正・DOMマークアップ・mountLobbyUI・表示切替＆4スロット差分更新API）を独立モジュールへ抽出
  *
  * Tier 4 UIモジュール：マルチプレイ対応ロビー・マッチング待機室・EntryShieldスタイル一元管理
  */
@@ -818,7 +819,7 @@ export function updateWaitingMembersUI(slots = NetworkManager.slots) {
     const isSlotHost = isHuman && (i === hostSlot || Boolean(s && s.isHost));
     const colorIdx = clamp(Math.floor(safeFinite(s && s.colorIdx, i)), 0, ROBOT_COLORS.length - 1);
     const colorCss = ROBOT_COLOR_CSS[colorIdx] || ROBOT_COLOR_CSS[0];
-    const colorLabel = (ROBOT_COLORS[colorIdx] && ROBOT_COLORS[colorIdx].label) || 'WHITE';
+    const colorLabel = (ROBOT_COLORS[colorIdx] && ROBOT_COLORS[colorIdx].label) || 'YELLOW';
 
     const rawName = isHuman ? (s.name || `P${i + 1}`) : `空き枠（CPU ${i + 1} 補完）`;
     const safeName = escapeHTML(rawName);

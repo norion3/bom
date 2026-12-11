@@ -1,12 +1,14 @@
 /**
  * style.js
- * @version v2.3 (Offscreen Direction Markers & 30FPS Mini-Radar CSS Removal - Phase U6)
+ * @version v2.4 (Free-Position Floating Virtual Joystick CSS & Right-Aligned Controls Deck - Phase V7)
  * @changes
- *   - 不要となった上下オフスクリーン方向マーカー CSS（.offscreen-indicator / #offscreen-top / #offscreen-bottom / .offscreen-svg）を完全撤去
- *   - 不要となった上段右 30FPS 縦型ミニレーダー CSS（#radar-dock / #btn-radar / #radar-box / #radar-canvas）を完全撤去
- *   - 上記以外の全本編UIスタイル（iOS WebKit完全マスク・HUD・ステージバナー・弾幕・大型仮想ジョグ＆A/Bボタン・ボトムシートメニュー・開始/ソロ/マルチ1〜4位リザルトモーダル・レスポンシブ最適化）は v2.2 のまま 100% 維持
+ *   - #controls-deck の配置を justify-content: space-between から justify-content: flex-end へ変更し、固定 #jog-zone 撤去後も A/B ボタン（#right-controls）の右下固定位置を厳密維持
+ *   - 固定 #jog-zone CSS を撤去し、画面全域フリー位置対応の #floating-jog-layer（position: fixed; inset: 0; z-index: 24; pointer-events: none; overflow: hidden;）および #jog-base（92px・待機時 opacity: 0 非表示・.is-active 出現・left:0/top:0＋GPU translate3d 専用）と #jog-knob（40px・GPU translate3d 専用）へ刷新
+ *   - 端末サイズ別 @media（max-width: 380px / min-width: 420px / max-height: 560px）から旧 #jog-zone と #jog-base の top 上書き指定を除去し、フリー位置座標系（left:0; top:0;）と一致するサイズ調整のみへ整理
+ *   - 上記以外の全本編UIスタイル（iOS WebKit完全マスク・HUD・ステージバナー・弾幕・固定A/Bボタン・ユーティリティドック・ボトムシートメニュー・開始/ソロ/マルチ1〜4位リザルトモーダル）は v2.3 のまま 100% 維持
  *
  * @history
+ *   - v2.3 (Phase U6): 不要となった上下オフスクリーン方向マーカー CSS および上段右 30FPS 縦型ミニレーダー CSS を完全撤去
  *   - v2.2 (Refactor Phase R3): debug_tools.js 移設分のデバッグ CSS および lobby_ui.js 移設分の EntryShield / ロビー / 待機室 CSS を除去し、本編UI＋マルチ1〜4位リザルト専用へスリム化
  *   - v2.1 (Phase 31): Stage B EntryShield・マルチプレイロビー・マッチング待機室・マルチ1〜4位確定リザルトテーブル（.multi-rank-list / #btn-modal-lobby）のスタイルを追加
  *   - v2.0 (Phase 13): 縦型スクロールボンバーマン専用自己完結スタイルシート（iOS WebKit完全マスク・上段30px HUD・オフスクリーンマーカー・30FPSレーダー・高空4レーン弾幕・大型仮想ジョグ＆招待帯非干渉A/Bボタン・ボトムシートメニュー・SE対応フル機能デバッグパネル）を実装
@@ -488,48 +490,35 @@ html, body {
 }
 
 /* --------------------------------------------------------------------------
- * 7) 下段操作デッキ（大型仮想ジョグ ＆ 右辺招待帯非干渉 A/B ボタン）
+ * 7) フリー位置フローティング仮想ジョグ ＆ 下段操作デッキ（固定A/Bボタン）
  * -------------------------------------------------------------------------- */
-#controls-deck {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 25;
-  height: calc(var(--deck-height) + var(--safe-bottom));
-  padding-bottom: var(--safe-bottom);
-  background: linear-gradient(to top, rgba(2, 6, 23, 0.88) 0%, rgba(15, 23, 42, 0.46) 68%, rgba(15, 23, 42, 0) 100%);
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
+#floating-jog-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 24;
   pointer-events: none;
-}
-
-/* 左手エリア：上端位置 0.0px 完全固定・大型ジョグ・下側/左側空振り余白拡張 */
-#jog-zone {
-  position: relative;
-  width: 152px;
-  height: calc(var(--deck-height) + 28px);
-  margin-left: 0;
-  margin-bottom: -10px;
-  flex-shrink: 0;
-  pointer-events: auto;
-  touch-action: none;
+  overflow: hidden;
 }
 
 #jog-base {
   position: absolute;
-  left: 50%;
-  top: calc(50% + 2px);
-  width: 106px;
-  height: 106px;
+  left: 0;
+  top: 0;
+  width: 92px;
+  height: 92px;
   border-radius: 9999px;
-  transform: translate(-50%, -50%);
-  background: radial-gradient(circle at 35% 35%, rgba(255, 255, 255, 0.12), rgba(15, 23, 42, 0.48));
-  border: 1.5px solid rgba(255, 255, 255, 0.24);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.38), inset 0 0 14px rgba(56, 189, 248, 0.12);
+  opacity: 0;
+  transform: translate3d(-9999px, -9999px, 0);
+  transition: opacity 0.12s ease;
+  background: radial-gradient(circle at 35% 35%, rgba(255, 255, 255, 0.14), rgba(15, 23, 42, 0.50));
+  border: 1.5px solid rgba(255, 255, 255, 0.28);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.36), inset 0 0 14px rgba(56, 189, 248, 0.14);
   pointer-events: none;
-  will-change: transform;
+  will-change: transform, opacity;
+}
+
+#jog-base.is-active {
+  opacity: 1;
 }
 
 #jog-base::before {
@@ -541,7 +530,7 @@ html, body {
   height: 4px;
   border-radius: 9999px;
   transform: translate(-50%, -50%);
-  background-color: rgba(255, 255, 255, 0.24);
+  background-color: rgba(255, 255, 255, 0.26);
   pointer-events: none;
 }
 
@@ -549,14 +538,15 @@ html, body {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 46px;
-  height: 46px;
+  width: 40px;
+  height: 40px;
   border-radius: 9999px;
-  transform: translate(-50%, -50%);
+  transform: translate3d(-50%, -50%, 0);
   background: radial-gradient(circle at 32% 30%, rgba(248, 250, 252, 0.92), rgba(148, 163, 184, 0.86) 68%, rgba(71, 85, 105, 0.92));
   border: 1.5px solid rgba(255, 255, 255, 0.78);
   box-shadow: 0 4px 10px rgba(0, 0, 0, 0.55);
   pointer-events: none;
+  will-change: transform;
 }
 
 .jog-dot {
@@ -577,6 +567,21 @@ html, body {
 .jog-dot.is-lit {
   background-color: #7dd3fc;
   box-shadow: 0 0 6px rgba(56, 189, 248, 0.9);
+}
+
+#controls-deck {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 25;
+  height: calc(var(--deck-height) + var(--safe-bottom));
+  padding-bottom: var(--safe-bottom);
+  background: linear-gradient(to top, rgba(2, 6, 23, 0.88) 0%, rgba(15, 23, 42, 0.46) 68%, rgba(15, 23, 42, 0) 100%);
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  pointer-events: none;
 }
 
 /* 右手エリア：A（爆弾設置 70px）＆ B（リモコン起爆 58px）・右辺「ルーム招待 ⇧」帯と完全絶縁 */
@@ -1425,22 +1430,14 @@ html, body {
     --deck-height: 98px;
   }
 
-  #jog-zone {
-    width: 144px;
-    height: calc(var(--deck-height) + 24px);
-    margin-left: 0;
-    margin-bottom: -6px;
-  }
-
   #jog-base {
-    top: calc(50% + 3px);
-    width: 98px;
-    height: 98px;
+    width: 86px;
+    height: 86px;
   }
 
   #jog-knob {
-    width: 42px;
-    height: 42px;
+    width: 38px;
+    height: 38px;
   }
 
   #right-controls {
@@ -1467,22 +1464,14 @@ html, body {
 }
 
 @media (min-width: 420px) {
-  #jog-zone {
-    width: 162px;
-    height: calc(var(--deck-height) + 28px);
-    margin-left: 0;
-    margin-bottom: -10px;
-  }
-
   #jog-base {
-    top: calc(50% + 2px);
-    width: 112px;
-    height: 112px;
+    width: 96px;
+    height: 96px;
   }
 
   #jog-knob {
-    width: 48px;
-    height: 48px;
+    width: 42px;
+    height: 42px;
   }
 
   #right-controls {
@@ -1509,22 +1498,14 @@ html, body {
     --deck-height: 88px;
   }
 
-  #jog-zone {
-    width: 134px;
-    height: calc(var(--deck-height) + 18px);
-    margin-left: 0;
-    margin-bottom: -4px;
-  }
-
   #jog-base {
-    top: calc(50% + 2px);
-    width: 86px;
-    height: 86px;
+    width: 84px;
+    height: 84px;
   }
 
   #jog-knob {
-    width: 38px;
-    height: 38px;
+    width: 36px;
+    height: 36px;
   }
 
   #right-controls {

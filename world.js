@@ -1,13 +1,13 @@
 /**
  * world.js
- * @version v2.1 (3-Variant Cross Blast Pool Integration & Context-Restore Variant Alignment - Phase U3)
+ * @version v2.2 (Slot-Invariant Local Player Shadow & Remote Target Ring Tracking Fix - Phase V5)
  * @changes
- *   - materials.js (v2.1) から configureBlastMeshVariant() をインポートし、acquireBlastMesh(wx, wz, dirIdx = -1, isEnd = false) で中心クロスハブ／中間連続ビーム／先端穂先チップの形状・向きを O(1) 設定するよう拡張
- *   - clearBlasts() および releaseBlastMesh() で configureBlastMeshVariant(mesh, -1, false) を呼び出し、ピボットスケール・回転・衝撃リングを含む全バリアント状態を確実に初期化してプールへ返却するよう整合
- *   - rebuildStageAfterContextRestore() の継続中爆風メッシュ再割当へ (bl.dirIdx, bl.isEnd) を引き渡し、WebGL コンテキスト復帰後も十字爆風の形状・向きを完全維持するよう整合
- *   - 上記爆風プール整合以外の全機能（3Dシーン・InstancedMesh・4色ロボ・粒子/爆弾プール・地形・エンティティスポナー・動的ビジュアル更新）は v2.0 のまま 100% 維持
+ *   - 循環参照ゼロの resolveLocalPlayer()（world_state.js の players から p.isLocal === true を O(4) 解決、未検出時は player フォールバック）を追加
+ *   - updateShadowCameraFollow() のシャドウカメラ追従中心および updateStageVisuals() 内のリモコン次起爆ターゲットリング参照対象を Slot 0 固定の player（ownerSlot === 0）から resolveLocalPlayer()（lp.slot）へ修正し、マルチプレイ時のゲスト（Slot 1〜3）でも影とターゲットリングが正確に自機基準で動作するよう改善
+ *   - 上記以外の3Dシーン・InstancedMesh・4色ロボ・O(1)プール・地形・エンティティスポナー・WebGLコンテキストロスト非破壊再構築は v2.1 のまま 100% 維持
  *
  * @history
+ *   - v2.1 (Phase U3): materials.js (v2.1) の configureBlastMeshVariant() と連動し、acquireBlastMesh(wx, wz, dirIdx, isEnd)・clearBlasts()・releaseBlastMesh()・rebuildStageAfterContextRestore() を3種十字爆風バリアントへ整合
  *   - v2.0 (Phase 8): 縦型スクロールボンバーマン用 3Dグリッドワールド・InstancedMesh・無改造 robo_model.glb 4色構築・全確保配列基準 O(1) 粒子(96)/爆風(64)/爆弾(24)プール・WebGL コンテキストロスト非破壊再構築を実装
  *
  * Tier 2 機構モジュール：3Dワールド構築・ステージ切替・4色ロボ管理・O(1)プール＆エンティティ生成
@@ -130,6 +130,18 @@ const _instDummy = new THREE.Object3D();
 /** シャドウマップ（1024x1024・範囲 20x20）の1テクセル刻み幅（影泳ぎ防止） */
 const SHADOW_RANGE = 20;
 const SHADOW_TEXEL = SHADOW_RANGE / 1024;
+
+/**
+ * スロット不変のローカル自機参照を O(4) で解決（マルチ Slot 1〜3 ゲスト追従対応・循環参照ゼロ）
+ * @returns {typeof player}
+ */
+function resolveLocalPlayer() {
+  for (let i = 0; i < players.length; i++) {
+    const p = players[i];
+    if (p && p.isLocal) return p;
+  }
+  return player;
+}
 
 /* ============================================================================
  * 2. 全確保配列基準の冪等 O(1) メッシュプール（粒子96・爆風64・爆弾24）
@@ -565,14 +577,15 @@ export function initWorld(containerEl, callbacks = {}) {
 }
 
 /**
- * DirectionalLight のシャドウカメラをプレイヤー周辺（X-Z 平面）へ毎フレーム追従させる（第5章 5.3）
+ * DirectionalLight のシャドウカメラをローカル自機周辺（X-Z 平面・スロット不変）へ毎フレーム追従させる（第5章 5.3）
  * 1テクセル幅（SHADOW_TEXEL）刻みへスナップ丸めすることで縦スクロール時の影泳ぎを完全防止
  */
 export function updateShadowCameraFollow() {
   const light = world3D.dirLight;
   if (!light) return;
-  const px = Math.round(safeFinite(player.x, 0) / SHADOW_TEXEL) * SHADOW_TEXEL;
-  const pz = Math.round(safeFinite(player.z, 0) / SHADOW_TEXEL) * SHADOW_TEXEL;
+  const lp = resolveLocalPlayer();
+  const px = Math.round(safeFinite(lp.x, 0) / SHADOW_TEXEL) * SHADOW_TEXEL;
+  const pz = Math.round(safeFinite(lp.z, 0) / SHADOW_TEXEL) * SHADOW_TEXEL;
   light.position.set(px + 6.0, 18.0, pz + 8.5);
   light.target.position.set(px, 0, pz);
   light.target.updateMatrixWorld();
@@ -1248,14 +1261,15 @@ export function updateStageVisuals(dt, simTimeSec) {
     }
   }
 
-  // 3) リモコン所持時の「次にBボタンで起爆される爆弾」シアン・ターゲットリング追従
+  // 3) リモコン所持時の「次にBボタンで起爆される爆弾」シアン・ターゲットリング追従（スロット不変ローカル自機基準）
   const targetRing = world3D.remoteTargetRing;
   if (targetRing) {
+    const lp = resolveLocalPlayer();
     let nextRemoteBomb = null;
-    if (gameState.phase === 'playing' && player.alive && player.hasRemote) {
+    if (gameState.phase === 'playing' && lp && lp.alive && !lp.isDead && lp.hasRemote) {
       for (let i = 0; i < entities.bombs.length; i++) {
         const b = entities.bombs[i];
-        if (b && b.alive && b.ownerSlot === 0) {
+        if (b && b.alive && b.ownerSlot === lp.slot) {
           nextRemoteBomb = b;
           break;
         }

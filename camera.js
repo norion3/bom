@@ -1,11 +1,13 @@
 /**
  * camera.js
- * @version v2.0 (Vertical Bomberman 68-Deg Bottom-Edge 5-Iter Perspective Solver, Vertical Scroll Follow & Zoom Framing - Phase 9)
+ * @version v2.1 (Slot-Invariant Local Player Camera Tracking & Zoom Framing Fix - Phase V4)
  * @changes
- *   - 旧タワー縦積みカメラ（25m〜100m・Y軸基準）を縦型スクロールボンバーマン用（X-Z 平面・仰角 68 度）へ刷新
- *   - 下端基準5回反復3D透視ソルバー getCameraFraming() を実装し、DOM 実測占有帯（topOccPx / botOccPx）と盤面11マス幅・手前外壁高さ（0.84u）からカメラ距離・縦スクロール可動域（lookZMin〜lookZMax）を厳密逆算（SE〜Pro Max 全機種で手前外壁見切れ 0px）
- *   - 上方向先行注視（CAMERA_LEAD_Z = -1.8）と可視帯中央補正による滑らかな縦スクロール追従および、クリア／ボーナス終了／エンディング／ミス／ゲームオーバー時のクローズアップ演出ズームを実装
- *   - 上下オフスクリーン方向マーカー判定用の getVisibleZBounds() を追加し、projectWorldToScreen(wx, wy, wz) を X-Z 縦スクロール平面の直接3D投影へ最適化
+ *   - 循環参照ゼロの resolveLocalPlayer()（world_state.js の players から p.isLocal === true を O(4) 解決、未検出時は player フォールバック）を追加
+ *   - computeGameplayTargetLookZ() の縦スクロール追従対象および updateCamera() のクリア／ボーナス終了／エンディング／ミス／ゲームオーバー演出ズーム対象を Slot 0 固定の player から resolveLocalPlayer() へ修正し、マルチプレイ時のゲスト（Slot 1〜3）でも自機を正確に追従するよう改善
+ *   - ヘッダーへ @history 来歴セクションを追加（上記以外の68度下端基準5回反復3D透視ソルバー・シェイク減衰・getVisibleZBounds・projectWorldToScreen は v2.0 のまま 100% 維持）
+ *
+ * @history
+ *   - v2.0 (Phase 9): 縦型スクロールボンバーマン用 68度下端基準5回反復3D透視ソルバー・上方向先行注視縦スクロール追従・演出ズーム・getVisibleZBounds・ゼロアロケーション3D→2D投影を実装
  *
  * Tier 2 機構モジュール：68度縦スクロール自動フィットカメラワーク・演出ズーム制御・3D→2D投影ユーティリティ
  */
@@ -23,6 +25,7 @@ import {
 
 import {
   gameState,
+  players,
   player,
   stageRuntime,
   viewportState
@@ -88,6 +91,18 @@ const framingCache = {
 const _projVec = new THREE.Vector3();
 const _defaultProjOut = { x: 0, y: 0, visible: false };
 const _defaultVisZOut = { zMin: -12, zMax: 12, lookZ: 0 };
+
+/**
+ * スロット不変のローカル自機参照を O(4) で解決（マルチ Slot 1〜3 ゲスト追従対応・循環参照ゼロ）
+ * @returns {typeof player}
+ */
+function resolveLocalPlayer() {
+  for (let i = 0; i < players.length; i++) {
+    const p = players[i];
+    if (p && p.isLocal) return p;
+  }
+  return player;
+}
 
 /**
  * フレームレート非依存の指数補間係数を算出（30Hz / 60Hz / 120Hz 完全一致）
@@ -266,12 +281,13 @@ export function getVisibleZBounds(outObj = _defaultVisZOut) {
  * ========================================================================== */
 
 /**
- * 通常プレイ時のプレイヤー追従目標 lookZ を算出（上方向先行注視＋上下外壁安全クランプ）
+ * 通常プレイ時のプレイヤー追従目標 lookZ を算出（スロット不変ローカル自機追従＋上方向先行注視＋上下外壁安全クランプ）
  * @param {typeof framingResult} framing
  * @returns {number}
  */
 function computeGameplayTargetLookZ(framing) {
-  const pz = safeFinite(player.z, 0);
+  const lp = resolveLocalPlayer();
+  const pz = safeFinite(lp.z, 0);
   const desired = pz + framing.centerShiftZ + CAMERA_LEAD_Z;
   return clamp(desired, framing.lookZMin, framing.lookZMax);
 }
@@ -351,8 +367,9 @@ export function updateCamera(dt) {
   // A) ステージクリア ／ ボーナス終了 ／ 50面エンディング演出クローズアップ
   // --------------------------------------------------------------------------
   if (phase === 'stage_clear' || phase === 'bonus_clear' || phase === 'ending') {
-    const px = clamp(safeFinite(player.x, 0), -3.8, 3.8);
-    const pz = safeFinite(player.z, 0);
+    const lp = resolveLocalPlayer();
+    const px = clamp(safeFinite(lp.x, 0), -3.8, 3.8);
+    const pz = safeFinite(lp.z, 0);
     const zoomDist = clamp(baseDist * 0.42, 8.2, 13.5);
     const desiredCamX = px;
     const desiredCamY = zoomDist * Math.sin(CLEAR_ELEV_RAD) + 0.5;
@@ -380,8 +397,9 @@ export function updateCamera(dt) {
   // B) ミス ／ ゲームオーバー演出クローズアップ
   // --------------------------------------------------------------------------
   if (phase === 'miss' || phase === 'gameover') {
-    const px = clamp(safeFinite(player.x, 0), -4.0, 4.0);
-    const pz = safeFinite(player.z, 0);
+    const lp = resolveLocalPlayer();
+    const px = clamp(safeFinite(lp.x, 0), -4.0, 4.0);
+    const pz = safeFinite(lp.z, 0);
     const failDist = clamp(baseDist * 0.44, 8.6, 14.0);
     const desiredCamX = px;
     const desiredCamY = failDist * Math.sin(FAIL_ELEV_RAD) + 0.4;
