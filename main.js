@@ -1,14 +1,13 @@
 /**
  * main.js
- * @version v2.2 (Main Loop Slimming: Dynamic Absolute-URL Debug Tools Loader & Lobby UI Separation - Refactor Phase R5)
+ * @version v2.3 (Mini-Radar & Offscreen Indicators Removal + Clean 1-Line Stage Banner - Phase U8)
  * @changes
- *   - debug_tools.js (v1.0) へ移設済みのフル機能デバッグコントローラー一式（約240行）およびデバッグ専用静的インポートを削除
- *   - ENABLE_DEBUG_TOOLS === true 時のみ完全絶対URL（`${ASSET_BASE_URL}debug_tools.js?v=${MODULE_VERSION}`）で debug_tools.js を動的 import() してコールバック結線する loadDebugToolsIfEnabled() を実装（本番公開時は 0 バイト配信・完全3層遮断）
- *   - ロビー・待機室 UI API（lobbyRefs / mountLobbyUI / showLobbyOverlay / hideLobbyOverlay / showWaitingOverlay / hideWaitingOverlay / updateWaitingMembersUI / setWaitingHostControls）のインポート先を dom_ui.js から lobby_ui.js?v=1 へ切替
- *   - bootApplication() にて injectStyles() → mountDOM() の直後に mountLobbyUI(uiRefs.appRoot) を同期実行し、ロビーのソロ開始ボタンバインド先を lobbyRefs.btnLobbySolo へ統一
- *   - ソロ全50面・ボーナス面・2周目ループ・マルチ180秒対戦・リモート補間・ホスト再戦・安全ロビー復帰・60fps描画アキュムレータ・WebGLコンテキストロスト非破壊復帰の全挙動を v2.1 のまま 100% 維持
+ *   - 不要となった RadarHUD（./hud.js?v=1）および updateOffscreenIndicators（./dom_ui.js?v=1）のインポート・全呼び出し（buildActiveStageScene / beginPlayFromTitle / mainLoop / onContextRestored / Menu.onColorChange / onBoardSnapshotApplied）および #btn-radar タップバインドを完全撤去
+ *   - ステージ開始バナー（showCurrentStageBanner() / buildActiveStageScene()）の隠しアイテムネタバレ・操作ヒント文を撤去し、見出し1行（STAGE 01 / LOOP 2 · STAGE 01 / BONUS STAGE / MULTI BATTLE）へ統一（それに伴い未使用となった ITEM_META / getStageDef / getBonusStageDef のインポートを整理）
+ *   - 上記以外のソロ全50面・ボーナス面・2周目ループ・マルチ180秒対戦・動的 debug_tools.js ロード・lobby_ui.js 連携・60fps描画アキュムレータ・WebGLコンテキストロスト非破壊復帰の全挙動は v2.2 のまま 100% 維持
  *
  * @history
+ *   - v2.2 (Refactor Phase R5): デバッグコントローラーを debug_tools.js の完全絶対URL動的 import() へ分離し、ロビー・待機室UI参照を lobby_ui.js へ切り替えてスリム化
  *   - v2.1 (Phase 33): Stage B マルチプレイ統合結線（boot.js・NetworkManager・net_handlers.js・net_lobby_hooks.js・180秒マルチ対戦・リモート補間・1〜4位決着・ホスト再戦・Menu 4色＆チャット同期・window.UIController）を実装
  *   - v2.0 (Phase 19): 縦型スクロールボンバーマン進行（全50面・ボーナス面・2周目ループ・ミス/ゲームオーバー余韻）・4曲8bit BGM・30FPSミニレーダー・高空弾幕・ボトムシートメニュー・フル機能デバッグコントローラーを実装
  *
@@ -27,15 +26,12 @@ import {
   PLAYER_INITIAL_LIVES,
   PERFECT_MAN_WARN_SEC,
   STAGE_READY_GRACE_SEC,
-  ITEM_META,
   clamp,
   safeFinite
 } from './constants.js?v=1';
 
 import {
-  getBonusStageAfter,
-  getStageDef,
-  getBonusStageDef
+  getBonusStageAfter
 } from './stages.js?v=1';
 
 import {
@@ -111,7 +107,6 @@ import {
 
 import { injectStyles } from './style.js?v=1';
 import { Danmaku } from './danmaku.js?v=1';
-import { RadarHUD } from './hud.js?v=1';
 import { Menu } from './menu.js?v=1';
 
 import {
@@ -121,7 +116,6 @@ import {
   syncSoundButtonUI,
   triggerSoundHintPulse,
   updateHUD,
-  updateOffscreenIndicators,
   showStartModal,
   showGameOverModal,
   showMultiResultModal,
@@ -261,27 +255,21 @@ function dismissLoaderSplash() {
  * ========================================================================== */
 
 /**
- * ステージバナー用の見出し・説明文を表示する（ソロ用）
+ * ステージバナー用の見出し1行を表示する（ソロ用・ヒント／ネタバレ文なし）
  */
 function showCurrentStageBanner() {
   if (gameState.isBonusStage) {
-    const bDef = stageRuntime.stageDef || getBonusStageDef(gameState.stageNum);
-    showStageBanner(bDef.title || 'BONUS STAGE', '30秒間 完全無敵！敵を爆破してハイスコアを狙え！');
+    showStageBanner('BONUS STAGE');
     return;
   }
 
-  const sDef = stageRuntime.stageDef || getStageDef(gameState.stageNum);
-  const itemMeta = sDef.itemType ? ITEM_META[sDef.itemType] : null;
   const loopPrefix = gameState.loop > 1 ? `LOOP ${gameState.loop} · ` : '';
   const codeText = `${loopPrefix}STAGE ${String(gameState.stageNum).padStart(2, '0')}`;
-  const subText = itemMeta
-    ? `隠しパネル：${itemMeta.name} ／ 敵を全滅させて扉を開けろ！`
-    : 'すべての敵を倒して出口の扉を開けろ！';
-  showStageBanner(codeText, subText);
+  showStageBanner(codeText);
 }
 
 /**
- * 状態初期化済みの現在ステージに対して 3D 地形・エンティティ・キャラ・カメラ・レーダーを一括構築
+ * 状態初期化済みの現在ステージに対して 3D 地形・エンティティ・キャラ・カメラを一括構築
  * @param {object} layout prepareStageState / initNewRunState の返却レイアウト
  * @param {boolean} [showBanner=true]
  */
@@ -305,13 +293,11 @@ function buildActiveStageScene(layout, showBanner = true) {
   updateLayout();
   snapCameraToStage();
   updateShadowCameraFollow();
-  RadarHUD.markDirty();
   updateHUD(true);
-  updateOffscreenIndicators();
 
   if (showBanner && gameState.phase === 'playing') {
     if (gameState.mode === 'multi') {
-      showStageBanner('MULTI BATTLE', '180秒サバイバル！最後まで生き残れ！');
+      showStageBanner('MULTI BATTLE');
     } else {
       showCurrentStageBanner();
     }
@@ -343,7 +329,6 @@ function beginPlayFromTitle() {
   triggerStageStartPresentation(false);
   showCurrentStageBanner();
   updateHUD(true);
-  updateOffscreenIndicators();
   syncCurrentBgm();
   triggerSoundHintPulse();
 
@@ -923,8 +908,6 @@ function mainLoop(nowMs) {
   updateShadowCameraFollow();
   flushFloatTextQueue();
   updateHUD(false);
-  updateOffscreenIndicators();
-  RadarHUD.update();
   renderScene();
 }
 
@@ -1041,18 +1024,15 @@ function bootApplication() {
       }
       snapCameraToStage();
       updateShadowCameraFollow();
-      RadarHUD.markDirty();
       updateHUD(true);
-      updateOffscreenIndicators();
       syncCurrentBgm();
       startMainLoop();
     }
   });
 
-  // 4) 入力・弾幕・30FPSレーダー・ボトムシートメニュー・Web Audio 5経路自動復旧バインド
+  // 4) 入力・弾幕・ボトムシートメニュー・Web Audio 5経路自動復旧バインド
   initInput();
   Danmaku.init();
-  RadarHUD.init();
   Menu.init({
     onColorChange: (colorIdx) => {
       const targetSlot = (gameState.mode === 'multi' && NetworkManager.isMultiplayerActive)
@@ -1062,7 +1042,6 @@ function bootApplication() {
       if (NetworkManager.isMultiplayerActive) {
         NetworkManager.updateMyColor(colorIdx);
       }
-      RadarHUD.markDirty();
     },
     onRestart: () => {
       if (gameState.mode === 'solo') {
@@ -1110,7 +1089,6 @@ function bootApplication() {
       startMultiMatch(info);
     },
     onBoardSnapshotApplied: () => {
-      RadarHUD.markDirty();
       updateHUD(true);
     },
     onCheckMultiMatchEnd: () => {
@@ -1153,15 +1131,6 @@ function bootApplication() {
       syncCurrentBgm();
     },
     { debounceMs: 350 }
-  );
-
-  bindSafeTap(
-    uiRefs.btnRadar,
-    () => {
-      sound.playUiTap();
-      RadarHUD.toggle();
-    },
-    { debounceMs: 250 }
   );
 
   // ロビーの「1人で遊ぶ（全50面ソロ）」ボタン（lobby_ui.js マウント参照）

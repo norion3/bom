@@ -1,12 +1,14 @@
 /**
  * world.js
- * @version v2.0 (Vertical Bomberman 3D Grid World, InstancedMesh, 4-Color Robots, Full-Pool Idempotent Particle/Blast/Bomb Pools & Non-Destructive Restore - Phase 8)
+ * @version v2.1 (3-Variant Cross Blast Pool Integration & Context-Restore Variant Alignment - Phase U3)
  * @changes
- *   - 既存の Three.js シーン初期化・RoomEnvironment（旧 PMREM/RT 破棄付き）・WebGLコンテキストロスト防護・1テクセルスナップ追従シャドウ・全確保配列基準クリアの設計を完全継承
- *   - 無改造 robo_model.glb の Root_Scene(0.35) 正規化と scale = ROBOT_MODEL_SCALE(0.22) による4色ロボット（players[0..3] 用 playerGroups / playerAnims / playerAuras）構築＆ゼロGC色変更 API setPlayerRobotColor() を実装
- *   - 旧タワー地形構築を縦型スクロール迷路（チェッカー床2種・外周壁＆格子柱の InstancedMesh［frustumCulled = false］・フラット背景・個別破壊対応ソフトレンガ Map・開閉＆緑光柱対応の出口扉）へ刷新
- *   - 粒子プール(96)に加え、爆風プール(64)および爆弾プール(24)を全確保配列（allMeshes）基準の冪等 O(1) Free List プールとして実装（ステージ遷移・リトライ時の残留ゴミ＆プール目減りゼロ）
- *   - WebGL コンテキストロスト復帰専用 rebuildStageAfterContextRestore() を、進行中の grid・bombs・blasts・enemies・items・door 論理配列を一切破棄せず3Dメッシュのみ完全再構築する構造へ刷新
+ *   - materials.js (v2.1) から configureBlastMeshVariant() をインポートし、acquireBlastMesh(wx, wz, dirIdx = -1, isEnd = false) で中心クロスハブ／中間連続ビーム／先端穂先チップの形状・向きを O(1) 設定するよう拡張
+ *   - clearBlasts() および releaseBlastMesh() で configureBlastMeshVariant(mesh, -1, false) を呼び出し、ピボットスケール・回転・衝撃リングを含む全バリアント状態を確実に初期化してプールへ返却するよう整合
+ *   - rebuildStageAfterContextRestore() の継続中爆風メッシュ再割当へ (bl.dirIdx, bl.isEnd) を引き渡し、WebGL コンテキスト復帰後も十字爆風の形状・向きを完全維持するよう整合
+ *   - 上記爆風プール整合以外の全機能（3Dシーン・InstancedMesh・4色ロボ・粒子/爆弾プール・地形・エンティティスポナー・動的ビジュアル更新）は v2.0 のまま 100% 維持
+ *
+ * @history
+ *   - v2.0 (Phase 8): 縦型スクロールボンバーマン用 3Dグリッドワールド・InstancedMesh・無改造 robo_model.glb 4色構築・全確保配列基準 O(1) 粒子(96)/爆風(64)/爆弾(24)プール・WebGL コンテキストロスト非破壊再構築を実装
  *
  * Tier 2 機構モジュール：3Dワールド構築・ステージ切替・4色ロボ管理・O(1)プール＆エンティティ生成
  */
@@ -59,6 +61,7 @@ import {
   getBombBodyMaterial,
   createRemoteTargetRingMesh,
   createBlastMesh,
+  configureBlastMeshVariant,
   createSoftBrickMesh,
   createDoorMesh,
   applyDoorVisualState,
@@ -226,7 +229,7 @@ export function clearBlasts() {
     const g = blastAllMeshes[i];
     if (!g) continue;
     g.visible = false;
-    g.scale.set(1, 1, 1);
+    configureBlastMeshVariant(g, -1, false);
     blastFreeList.push(g);
   }
 }
@@ -289,29 +292,30 @@ export function releaseBombMesh(mesh) {
 }
 
 /**
- * 爆風プールから O(1) で1メッシュ借り出す
+ * 爆風プールから O(1) で1メッシュ借り出し、形状（中心／中間／先端）と向きを設定する
  * @param {number} wx
  * @param {number} wz
+ * @param {number} [dirIdx=-1] -1:中心 / 0:上 / 1:下 / 2:左 / 3:右
+ * @param {boolean} [isEnd=false] 爆風先端セルの場合 true
  * @returns {THREE.Group|null}
  */
-export function acquireBlastMesh(wx, wz) {
+export function acquireBlastMesh(wx, wz, dirIdx = -1, isEnd = false) {
   const g = blastFreeList.pop() || null;
   if (!g) return null;
   g.position.set(safeFinite(wx, 0), 0, safeFinite(wz, 0));
-  g.rotation.set(0, 0, 0);
-  g.scale.set(1, 1, 1);
+  configureBlastMeshVariant(g, dirIdx, isEnd);
   g.visible = true;
   return g;
 }
 
 /**
- * 爆風メッシュを安全にプールへ返却（重複返却ガード付）
+ * 爆風メッシュを安全にプールへ返却（重複返却ガード・バリアント初期化付）
  * @param {THREE.Group|null} mesh
  */
 export function releaseBlastMesh(mesh) {
   if (!mesh) return;
   mesh.visible = false;
-  mesh.scale.set(1, 1, 1);
+  configureBlastMeshVariant(mesh, -1, false);
   if (!blastFreeList.includes(mesh)) {
     blastFreeList.push(mesh);
   }
@@ -1152,14 +1156,14 @@ export function rebuildStageAfterContextRestore() {
     b.mesh = acquireBombMesh(b.x, b.z);
   }
 
-  // 3) 継続中爆風へプールからメッシュ再割当
+  // 3) 継続中爆風へプールからメッシュ再割当（3種形状・向きバリアント整合）
   for (let i = 0; i < entities.blasts.length; i++) {
     const bl = entities.blasts[i];
     if (!bl || !bl.alive) {
       if (bl) bl.mesh = null;
       continue;
     }
-    bl.mesh = acquireBlastMesh(bl.x, bl.z);
+    bl.mesh = acquireBlastMesh(bl.x, bl.z, bl.dirIdx, bl.isEnd);
   }
 
   // 4) 生存中敵キャラクターのメッシュ再生成

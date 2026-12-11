@@ -1,19 +1,21 @@
 /**
  * materials.js
- * @version v2.0 (Vertical Bomberman 4-Color Robot, 3-Morph AnimController, Cute 8 Enemies, 2-Layer 8 Items, Bomb/Blast & Door Factory - Phase 6)
+ * @version v2.1 (Bomberman 3-Variant Rounded 3-Layer Cross Blast Mesh, Depth-Safe RenderOrder & O(1) Variant Configurator - Phase U2)
  * @changes
- *   - 既存の Three.js 単一エントリ・共有ジオメトリ/マテリアルキャッシュ（sharedGeometriesSet / sharedMaterialsSet）・disposeHierarchy()・パーティクル共有リソースを完全継承
- *   - 無改造 robo_model.glb 用の実マテリアル（Main/Grey/Black）4色化関数 tintRobotModel() ＆ メニュー着せ替え時のゼロGCインプレース色変更 applyRobotColor()、および3種表情モーフ（Angry/Surprised/Sad）の滑らか補間に対応した AnimController を実装
- *   - createFallbackRobot(colorIdx) および通常無敵／デバッグGOD MODE対応の createPlayerAuraMesh() / getAuraMaterial() を4色パレット対応へ刷新
- *   - 既存マスコット造形DNA（walker/spiky/fireball）を継承し68度見下ろし視認性へ正円最適化したかわいい敵8種（createEnemyMesh: バロム〜ポンタン）を実装
- *   - 永続3種（金枠四角台座）／一時5種（水色枠八角台座）＋浮遊立体アイコンの2層構造アイテム8種（createItemMesh）を実装
- *   - 爆弾メッシュ（createBombMesh / getBombBodyMaterial）・リモコン次起爆ターゲットリング（createRemoteTargetRingMesh）・3層十字爆風（createBlastMesh）・破壊可能レンガ（createSoftBrickMesh）・開閉＆緑光柱対応出口扉（createDoorMesh / applyDoorVisualState）を実装
+ *   - createBlastMesh() を従来の単一立方体から「①中心クロスハブ＋白熱衝撃リング（blast-center / blast-ring）」「②中間連続丸みビーム（blast-mid / 根元ピボット blast-mid-pivot・長さ 1.08u オーバーラップ）」「③先端丸み穂先チップ（blast-tip / 根元ピボット blast-tip-pivot）」の3種切替式へ刷新
+ *   - 3層炎カラーを高コントラスト設計（外炎: 鮮烈紅赤 #ef4444 opacity 0.56・depthWrite:false・renderOrder 1 / 中炎: 鮮烈黄橙 #fbbf24 opacity 0.88・depthWrite:false・renderOrder 2 / 芯炎: 純白 #fffbeb 不透明・renderOrder 3）へ刷新し、十字交差・オーバーラップ部の Z ファイティングを完全防止
+ *   - プール借り出し／返却時に O(1) で形状切替・DIRS_4[dirIdx].rotY 回転・ピボット＆衝撃リング初期化を行う configureBlastMeshVariant(mesh, dirIdx, isEnd) を追加
+ *   - 上記爆風メッシュ刷新以外の全リソース・ロボット・敵8種・アイテム8種・爆弾・レンガ・扉・AnimController は v2.0 のまま 100% 維持
+ *
+ * @history
+ *   - v2.0 (Phase 6): Three.js 単一エントリ・共有キャッシュ・disposeHierarchy・無改造 robo_model.glb 4色化＆3モーフ AnimController・かわいい敵8種・2層台座アイテム8種・爆弾/爆風/レンガ/扉工場を実装
  *
  * Tier 2 機構モジュール：Three.js 単一エントリ・GPUリソース共有キャッシュ・全3Dメッシュ生成工場
  */
 
 import * as THREE from 'https://esm.sh/three@0.160.0';
 import {
+  DIRS_4,
   ROBOT_COLORS,
   ENEMY_TYPES,
   ENEMY_META,
@@ -178,7 +180,7 @@ export function getParticleMaterial(colorHex) {
 }
 
 /* ============================================================================
- * 3. 爆弾・リモコンターゲットリング・3層十字爆風メッシュ工場（プール再利用対応）
+ * 3. 爆弾・リモコンターゲットリング・ボンバーマン風 3種3層十字爆風メッシュ工場
  * ========================================================================== */
 
 /**
@@ -296,48 +298,267 @@ export function createRemoteTargetRingMesh() {
 }
 
 /**
- * 3) 3層十字爆風1セル分メッシュ生成（プール64枠用・全共有リソース）
- * 白熱コア＋オレンジ中層＋半透明赤橙グロー外殻の3層立体爆風
+ * 3) ボンバーマン風 3種切替式・高コントラスト3層十字爆風1セル分メッシュ生成（プール64枠用・全共有リソース）
+ * - ① blast-center: 中心クロスハブ（丸み3層爆発コア球＋4方向極太ジョイント＋白熱衝撃リング）
+ * - ② blast-mid:    中間連続丸みビーム（根元ピボット z=-0.54 基準・長さ 1.08u オーバーラップで隙間 0.000u）
+ * - ③ blast-tip:    先端丸み穂先チップ（根元ピボット z=-0.54 基準・テーパー円筒＋丸み先端球）
+ * - 全透過層へ depthWrite:false ＆ renderOrder（外1→中2→芯3→衝撃リング4）を設定し Z ファイティング完全防止
+ *
  * @returns {THREE.Group}
  */
 export function createBlastMesh() {
   const group = new THREE.Group();
 
-  // 外殻グロー
-  const outerGeo = getSharedBoxGeo(0.92, 0.62, 0.92);
-  const outerMat = getSharedBasicMat('blast_outer_red', {
-    color: 0xf97316,
+  // --- 3層高コントラスト共有マテリアル（レンガ色と明確分離＋深度競合ゼロ） ---
+  const outerMat = getSharedBasicMat('blast_v2_outer_red', {
+    color: 0xef4444,
     transparent: true,
-    opacity: 0.52
+    opacity: 0.56,
+    depthWrite: false
   });
-  const outer = new THREE.Mesh(outerGeo, outerMat);
-  outer.name = 'blast-outer';
-  outer.position.y = 0.34;
-  group.add(outer);
-
-  // 中間鮮烈オレンジ
-  const midGeo = getSharedBoxGeo(0.68, 0.50, 0.68);
-  const midMat = getSharedBasicMat('blast_mid_amber', {
+  const midMat = getSharedBasicMat('blast_v2_mid_amber', {
     color: 0xfbbf24,
     transparent: true,
-    opacity: 0.84
+    opacity: 0.88,
+    depthWrite: false
   });
-  const mid = new THREE.Mesh(midGeo, midMat);
-  mid.name = 'blast-mid';
-  mid.position.y = 0.35;
-  group.add(mid);
+  const coreMat = getSharedBasicMat('blast_v2_core_white', {
+    color: 0xfffbeb,
+    transparent: false,
+    depthWrite: true
+  });
+  const ringMat = getSharedBasicMat('blast_v2_shock_ring', {
+    color: 0xfffbeb,
+    transparent: true,
+    opacity: 0.84,
+    depthWrite: false
+  });
 
-  // 中心白熱コア
-  const coreGeo = getSharedBoxGeo(0.42, 0.36, 0.42);
-  const coreMat = getSharedBasicMat('blast_core_white', {
-    color: 0xfffbeb
+  const addLayerMesh = (parent, geo, mat, order, yPos = 0, zPos = 0, sy = 0.78) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.renderOrder = order;
+    m.position.set(0, yPos, zPos);
+    m.scale.set(1, sy, 1);
+    parent.add(m);
+    return m;
+  };
+
+  const BEAM_Y = 0.36;
+
+  // --------------------------------------------------------------------------
+  // ① 中心クロスハブ（dirIdx === -1）
+  // --------------------------------------------------------------------------
+  const centerGroup = new THREE.Group();
+  centerGroup.name = 'blast-center';
+
+  const coreSphereOuter = getSharedGeometry('blast_c_sph_o', () => new THREE.SphereGeometry(0.48, 14, 10));
+  const coreSphereMid = getSharedGeometry('blast_c_sph_m', () => new THREE.SphereGeometry(0.35, 12, 10));
+  const coreSphereIn = getSharedGeometry('blast_c_sph_c', () => new THREE.SphereGeometry(0.21, 10, 8));
+
+  addLayerMesh(centerGroup, coreSphereOuter, outerMat, 1, BEAM_Y, 0, 0.78);
+  addLayerMesh(centerGroup, coreSphereMid, midMat, 2, BEAM_Y, 0, 0.78);
+  addLayerMesh(centerGroup, coreSphereIn, coreMat, 3, BEAM_Y, 0, 0.78);
+
+  // 4方向の根元を隙間なく繋ぐ極太クロスジョイント（Z軸＆X軸）
+  const jointZOuter = getSharedGeometry('blast_j_z_o', () => {
+    const g = new THREE.CylinderGeometry(0.43, 0.43, 1.06, 12);
+    g.rotateX(Math.PI / 2);
+    return g;
   });
-  const core = new THREE.Mesh(coreGeo, coreMat);
-  core.name = 'blast-core';
-  core.position.y = 0.36;
-  group.add(core);
+  const jointZMid = getSharedGeometry('blast_j_z_m', () => {
+    const g = new THREE.CylinderGeometry(0.31, 0.31, 1.06, 10);
+    g.rotateX(Math.PI / 2);
+    return g;
+  });
+  const jointZCore = getSharedGeometry('blast_j_z_c', () => {
+    const g = new THREE.CylinderGeometry(0.17, 0.17, 1.06, 8);
+    g.rotateX(Math.PI / 2);
+    return g;
+  });
+  const jointXOuter = getSharedGeometry('blast_j_x_o', () => {
+    const g = new THREE.CylinderGeometry(0.43, 0.43, 1.06, 12);
+    g.rotateZ(Math.PI / 2);
+    return g;
+  });
+  const jointXMid = getSharedGeometry('blast_j_x_m', () => {
+    const g = new THREE.CylinderGeometry(0.31, 0.31, 1.06, 10);
+    g.rotateZ(Math.PI / 2);
+    return g;
+  });
+  const jointXCore = getSharedGeometry('blast_j_x_c', () => {
+    const g = new THREE.CylinderGeometry(0.17, 0.17, 1.06, 8);
+    g.rotateZ(Math.PI / 2);
+    return g;
+  });
+
+  addLayerMesh(centerGroup, jointZOuter, outerMat, 1, BEAM_Y, 0, 0.78);
+  addLayerMesh(centerGroup, jointXOuter, outerMat, 1, BEAM_Y, 0, 0.78);
+  addLayerMesh(centerGroup, jointZMid, midMat, 2, BEAM_Y, 0, 0.78);
+  addLayerMesh(centerGroup, jointXMid, midMat, 2, BEAM_Y, 0, 0.78);
+  addLayerMesh(centerGroup, jointZCore, coreMat, 3, BEAM_Y, 0, 0.78);
+  addLayerMesh(centerGroup, jointXCore, coreMat, 3, BEAM_Y, 0, 0.78);
+
+  // 起爆瞬間のみ広がる白熱衝撃波リング
+  const shockRingGeo = getSharedGeometry('blast_shock_torus', () => {
+    const g = new THREE.TorusGeometry(0.44, 0.058, 8, 24);
+    g.rotateX(Math.PI / 2);
+    return g;
+  });
+  const ringMesh = new THREE.Mesh(shockRingGeo, ringMat);
+  ringMesh.name = 'blast-ring';
+  ringMesh.renderOrder = 4;
+  ringMesh.position.y = BEAM_Y;
+  centerGroup.add(ringMesh);
+
+  group.add(centerGroup);
+
+  // --------------------------------------------------------------------------
+  // ② 中間連続丸みビーム（dirIdx >= 0 && !isEnd：根元ピボット z = -0.54 基準）
+  // --------------------------------------------------------------------------
+  const midGroup = new THREE.Group();
+  midGroup.name = 'blast-mid';
+
+  const midPivot = new THREE.Group();
+  midPivot.name = 'blast-mid-pivot';
+  midPivot.position.set(0, BEAM_Y, -0.54);
+
+  const midCylOuter = getSharedGeometry('blast_m_cyl_o', () => {
+    const g = new THREE.CylinderGeometry(0.43, 0.43, 1.08, 12);
+    g.rotateX(Math.PI / 2);
+    g.translate(0, 0, 0.54);
+    return g;
+  });
+  const midCylMid = getSharedGeometry('blast_m_cyl_m', () => {
+    const g = new THREE.CylinderGeometry(0.31, 0.31, 1.08, 10);
+    g.rotateX(Math.PI / 2);
+    g.translate(0, 0, 0.54);
+    return g;
+  });
+  const midCylCore = getSharedGeometry('blast_m_cyl_c', () => {
+    const g = new THREE.CylinderGeometry(0.17, 0.17, 1.08, 8);
+    g.rotateX(Math.PI / 2);
+    g.translate(0, 0, 0.54);
+    return g;
+  });
+
+  addLayerMesh(midPivot, midCylOuter, outerMat, 1, 0, 0, 0.78);
+  addLayerMesh(midPivot, midCylMid, midMat, 2, 0, 0, 0.78);
+  addLayerMesh(midPivot, midCylCore, coreMat, 3, 0, 0, 0.78);
+
+  midGroup.add(midPivot);
+  midGroup.visible = false;
+  group.add(midGroup);
+
+  // --------------------------------------------------------------------------
+  // ③ 先端丸み穂先チップ（dirIdx >= 0 && isEnd：根元ピボット z = -0.54 基準）
+  //    根元断面は中間ビームと完全一致（0.43 / 0.31 / 0.17）→ 先端へ丸く収束
+  // --------------------------------------------------------------------------
+  const tipGroup = new THREE.Group();
+  tipGroup.name = 'blast-tip';
+
+  const tipPivot = new THREE.Group();
+  tipPivot.name = 'blast-tip-pivot';
+  tipPivot.position.set(0, BEAM_Y, -0.54);
+
+  // テーパー本体（+Y=top が rotateX(+PI/2) で +Z=先端、-Y=bottom が -Z=根元へ一致）
+  const tipBodyOuter = getSharedGeometry('blast_t_cyl_o', () => {
+    const g = new THREE.CylinderGeometry(0.28, 0.43, 0.64, 12);
+    g.rotateX(Math.PI / 2);
+    g.translate(0, 0, 0.32);
+    return g;
+  });
+  const tipCapOuter = getSharedGeometry('blast_t_cap_o', () => {
+    const g = new THREE.SphereGeometry(0.28, 12, 10);
+    g.translate(0, 0, 0.64);
+    return g;
+  });
+
+  const tipBodyMid = getSharedGeometry('blast_t_cyl_m', () => {
+    const g = new THREE.CylinderGeometry(0.19, 0.31, 0.64, 10);
+    g.rotateX(Math.PI / 2);
+    g.translate(0, 0, 0.32);
+    return g;
+  });
+  const tipCapMid = getSharedGeometry('blast_t_cap_m', () => {
+    const g = new THREE.SphereGeometry(0.19, 10, 8);
+    g.translate(0, 0, 0.64);
+    return g;
+  });
+
+  const tipBodyCore = getSharedGeometry('blast_t_cyl_c', () => {
+    const g = new THREE.CylinderGeometry(0.10, 0.17, 0.58, 8);
+    g.rotateX(Math.PI / 2);
+    g.translate(0, 0, 0.29);
+    return g;
+  });
+  const tipCapCore = getSharedGeometry('blast_t_cap_c', () => {
+    const g = new THREE.SphereGeometry(0.10, 8, 8);
+    g.translate(0, 0, 0.58);
+    return g;
+  });
+
+  addLayerMesh(tipPivot, tipBodyOuter, outerMat, 1, 0, 0, 0.78);
+  addLayerMesh(tipPivot, tipCapOuter, outerMat, 1, 0, 0, 0.78);
+  addLayerMesh(tipPivot, tipBodyMid, midMat, 2, 0, 0, 0.78);
+  addLayerMesh(tipPivot, tipCapMid, midMat, 2, 0, 0, 0.78);
+  addLayerMesh(tipPivot, tipBodyCore, coreMat, 3, 0, 0, 0.78);
+  addLayerMesh(tipPivot, tipCapCore, coreMat, 3, 0, 0, 0.78);
+
+  tipGroup.add(tipPivot);
+  tipGroup.visible = false;
+  group.add(tipGroup);
+
+  // 毎フレームのアニメーション更新を O(1)・ゼロ検索で行うための直接参照キャッシュ
+  group.userData.blastRefs = {
+    center: centerGroup,
+    ring: ringMesh,
+    mid: midGroup,
+    midPivot,
+    tip: tipGroup,
+    tipPivot
+  };
+  group.userData.blastVariant = 'center';
 
   return group;
+}
+
+/**
+ * プールから借り出した爆風メッシュの形状バリアント（中心／中間／先端）と向きを O(1) で設定
+ * @param {THREE.Group|null} mesh
+ * @param {number} [dirIdx=-1] -1:中心 / 0:上 / 1:下 / 2:左 / 3:右（DIRS_4 準拠）
+ * @param {boolean} [isEnd=false] 爆風先端セルの場合 true
+ */
+export function configureBlastMeshVariant(mesh, dirIdx = -1, isEnd = false) {
+  if (!mesh) return;
+  const refs = mesh.userData && mesh.userData.blastRefs;
+  if (!refs) return;
+
+  const isCenter = !Number.isFinite(dirIdx) || dirIdx < 0;
+  const isTip = !isCenter && Boolean(isEnd);
+  const isMid = !isCenter && !isTip;
+
+  refs.center.visible = isCenter;
+  refs.mid.visible = isMid;
+  refs.tip.visible = isTip;
+
+  mesh.scale.set(1, 1, 1);
+  refs.center.scale.set(1, 1, 1);
+  refs.midPivot.scale.set(1, 1, 1);
+  refs.tipPivot.scale.set(1, 1, 1);
+
+  if (refs.ring) {
+    refs.ring.visible = isCenter;
+    refs.ring.scale.set(0.4, 1, 0.4);
+  }
+
+  if (isCenter) {
+    mesh.rotation.set(0, 0, 0);
+    mesh.userData.blastVariant = 'center';
+  } else {
+    const dir = DIRS_4[clamp(Math.floor(dirIdx), 0, DIRS_4.length - 1)] || DIRS_4[0];
+    mesh.rotation.set(0, dir.rotY, 0);
+    mesh.userData.blastVariant = isTip ? 'tip' : 'mid';
+  }
 }
 
 /* ============================================================================

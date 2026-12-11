@@ -1,11 +1,12 @@
 /**
  * debug_tools.js
- * @version v1.0 (Standalone Debug Tools Module Extraction - Refactor Phase R1)
+ * @version v1.1 (Mini-Radar RadarHUD Dependency Removal - Phase U9)
  * @changes
- *   - style.js (v2.1) セクション13のデバッグ専用CSSを #bomber-debug-styles として自己完結注入する injectDebugStyles() へ分離
- *   - dom_ui.js (v2.1) のデバッグ用自前SVG・#btn-debug / #debug-panel DOM構築（.debug-body 縦スクロール許可＆背景ラバーバンド遮断）・syncDebugPanelUI / open / close 制御を集約
- *   - main.js (v2.1) のフル機能デバッグコントローラー（GOD MODE・1〜50面＆全8種ボーナス面・火力1〜5/爆弾1〜10/特殊6種トグル・MAX全装備/初期状態・ポンタン10体召喚・敵全滅＆扉開錠・残機MAX・足元アイテム出現・現在盤面へ即時反映/選択ステージ開始・展開中完全一時停止）を移設
- *   - ENABLE_DEBUG_TOOLS === true 時のみ main.js から完全絶対URL動的 import() でロードされる構成に対応し、dom_ui.js 側の軽量ブリッジ setDebugPanelOpenState() と連動（input.js 無修正保護・本番配信 0 バイト化）
+ *   - 不要となった RadarHUD（./hud.js?v=1）のインポートおよび3箇所の RadarHUD.markDirty() 呼び出し（ポンタン10体召喚・敵全滅＆扉開錠・足元アイテム出現）を撤去し、hud.js への依存を完全にゼロ化
+ *   - ヘッダーへ @history 来歴セクションを追加（上記以外のデバッグCSS・DOM・全6セクションUI同期・8イベント安全タップ・一時停止/再開制御は v1.0 のまま 100% 維持）
+ *
+ * @history
+ *   - v1.0 (Refactor Phase R1): style.js / dom_ui.js / main.js に分散していたフル機能デバッグ一式（#bomber-debug-styles・自前SVG・#btn-debug/#debug-panel・全6セクションUI＆アクション・ENABLE_DEBUG_TOOLS 動的ロード対応）を独立モジュールへ抽出
  *
  * Tier 4 デバッグ専用モジュール（本番公開時 ENABLE_DEBUG_TOOLS = false で未ロード・3層完全遮断）
  */
@@ -38,7 +39,6 @@ import {
   debugDropItemAtPlayer
 } from './entity.js?v=1';
 
-import { RadarHUD } from './hud.js?v=1';
 import { Menu } from './menu.js?v=1';
 import * as DomUI from './dom_ui.js?v=1';
 import { resetInputState } from './input.js?v=1';
@@ -1011,7 +1011,6 @@ function bindAllDebugControls() {
         hostCtx.onEnsurePlayingFromTitle();
       }
       debugSpawnPontanWave();
-      RadarHUD.markDirty();
       if (typeof hostCtx.onSyncBgm === 'function') hostCtx.onSyncBgm();
     },
     { debounceMs: 250 }
@@ -1027,7 +1026,6 @@ function bindAllDebugControls() {
         hostCtx.onEnsurePlayingFromTitle();
       }
       debugClearAllEnemies();
-      RadarHUD.markDirty();
     },
     { debounceMs: 250 }
   );
@@ -1068,7 +1066,6 @@ function bindAllDebugControls() {
         hostCtx.onEnsurePlayingFromTitle();
       }
       debugDropItemAtPlayer(debugDraft.dropItemType);
-      RadarHUD.markDirty();
     },
     { debounceMs: 250 }
   );

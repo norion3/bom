@@ -1,12 +1,13 @@
 /**
  * style.js
- * @version v2.2 (Main UI Styles Slimming after Debug & Lobby/Waiting CSS Extraction - Refactor Phase R3)
+ * @version v2.3 (Offscreen Direction Markers & 30FPS Mini-Radar CSS Removal - Phase U6)
  * @changes
- *   - debug_tools.js (v1.0) へ移設済みの旧セクション13（フル機能デバッグ UI CSS）を除去
- *   - lobby_ui.js (v1.0) へ移設済みの旧セクション15-1〜15-3（EntryShield / ロビー / 待機室 CSS）およびセクション14内のロビー・待機室向け @media 記述を除去
- *   - 本編 UI 全スタイル（セクション1〜12・14）および #overlay-modal 内マルチ1〜4位確定リザルトテーブル CSS（セクション13へ整理）のみを残置しスリム化
+ *   - 不要となった上下オフスクリーン方向マーカー CSS（.offscreen-indicator / #offscreen-top / #offscreen-bottom / .offscreen-svg）を完全撤去
+ *   - 不要となった上段右 30FPS 縦型ミニレーダー CSS（#radar-dock / #btn-radar / #radar-box / #radar-canvas）を完全撤去
+ *   - 上記以外の全本編UIスタイル（iOS WebKit完全マスク・HUD・ステージバナー・弾幕・大型仮想ジョグ＆A/Bボタン・ボトムシートメニュー・開始/ソロ/マルチ1〜4位リザルトモーダル・レスポンシブ最適化）は v2.2 のまま 100% 維持
  *
  * @history
+ *   - v2.2 (Refactor Phase R3): debug_tools.js 移設分のデバッグ CSS および lobby_ui.js 移設分の EntryShield / ロビー / 待機室 CSS を除去し、本編UI＋マルチ1〜4位リザルト専用へスリム化
  *   - v2.1 (Phase 31): Stage B EntryShield・マルチプレイロビー・マッチング待機室・マルチ1〜4位確定リザルトテーブル（.multi-rank-list / #btn-modal-lobby）のスタイルを追加
  *   - v2.0 (Phase 13): 縦型スクロールボンバーマン専用自己完結スタイルシート（iOS WebKit完全マスク・上段30px HUD・オフスクリーンマーカー・30FPSレーダー・高空4レーン弾幕・大型仮想ジョグ＆招待帯非干渉A/Bボタン・ボトムシートメニュー・SE対応フル機能デバッグパネル）を実装
  *
@@ -380,57 +381,8 @@ html, body {
 }
 
 /* --------------------------------------------------------------------------
- * 5) 上下オフスクリーン方向マーカー ＆ ステージ遷移バナー（非遮蔽）
+ * 5) ステージ遷移バナー（非遮蔽）
  * -------------------------------------------------------------------------- */
-.offscreen-indicator {
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 32;
-  pointer-events: none;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 9px;
-  border-radius: 9999px;
-  background-color: rgba(15, 23, 42, 0.78);
-  border: 1px solid rgba(251, 113, 133, 0.55);
-  color: #fda4af;
-  font-size: 10px;
-  font-weight: 900;
-  letter-spacing: 0.04em;
-  white-space: nowrap;
-  opacity: 0;
-  transition: opacity 0.16s ease;
-  font-variant-numeric: tabular-nums;
-  font-feature-settings: "tnum";
-}
-
-.offscreen-indicator.is-visible {
-  opacity: 1;
-}
-
-.offscreen-indicator.is-exit {
-  border-color: rgba(52, 211, 153, 0.75);
-  color: #6ee7b7;
-  background-color: rgba(6, 78, 59, 0.82);
-}
-
-#offscreen-top {
-  top: calc(var(--safe-top) + var(--hud-height) + 8px);
-}
-
-#offscreen-bottom {
-  bottom: calc(var(--deck-height) + var(--safe-bottom) + 6px);
-}
-
-.offscreen-svg {
-  width: 10px;
-  height: 10px;
-  display: block;
-  flex-shrink: 0;
-}
-
 #stage-banner {
   position: absolute;
   top: calc(var(--safe-top) + var(--hud-height) + 28px);
@@ -472,78 +424,7 @@ html, body {
 }
 
 /* --------------------------------------------------------------------------
- * 6) 30FPS 縦型ミニレーダー（上段右・デフォルトOFF・1タップ開閉）
- * -------------------------------------------------------------------------- */
-#radar-dock {
-  position: absolute;
-  top: calc(var(--safe-top) + var(--hud-height) + 8px);
-  right: 10px;
-  z-index: 52;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 6px;
-  pointer-events: none;
-}
-
-#btn-radar {
-  position: relative;
-  width: 32px;
-  height: 32px;
-  border-radius: 9999px;
-  background-color: rgba(15, 23, 42, 0.78);
-  border: 1.5px solid rgba(148, 163, 184, 0.34);
-  color: #94a3b8;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  pointer-events: auto;
-  touch-action: none;
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.40);
-  transition: transform 0.08s ease, border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
-}
-
-#btn-radar::after {
-  content: "";
-  position: absolute;
-  inset: -4px;
-  border-radius: 9999px;
-}
-
-#btn-radar.pressed {
-  transform: scale(0.90);
-}
-
-#btn-radar.is-on {
-  color: #38bdf8;
-  border-color: rgba(56, 189, 248, 0.72);
-  background-color: rgba(12, 34, 58, 0.88);
-}
-
-#radar-box {
-  display: none;
-  padding: 4px;
-  border-radius: 10px;
-  background-color: rgba(8, 15, 30, 0.80);
-  border: 1.5px solid rgba(56, 189, 248, 0.45);
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.48);
-  pointer-events: none;
-}
-
-#radar-box.is-open {
-  display: block;
-}
-
-#radar-canvas {
-  display: block;
-  width: 66px;
-  height: 150px;
-  border-radius: 6px;
-}
-
-/* --------------------------------------------------------------------------
- * 7) 高空4レーン弾幕チャット（アプリB抽出・自機中央非干渉）
+ * 6) 高空4レーン弾幕チャット（アプリB抽出・自機中央非干渉）
  * -------------------------------------------------------------------------- */
 #danmaku-container {
   position: absolute;
@@ -607,7 +488,7 @@ html, body {
 }
 
 /* --------------------------------------------------------------------------
- * 8) 下段操作デッキ（大型仮想ジョグ ＆ 右辺招待帯非干渉 A/B ボタン）
+ * 7) 下段操作デッキ（大型仮想ジョグ ＆ 右辺招待帯非干渉 A/B ボタン）
  * -------------------------------------------------------------------------- */
 #controls-deck {
   position: absolute;
@@ -784,7 +665,7 @@ html, body {
 }
 
 /* --------------------------------------------------------------------------
- * 9) 下段中央ユーティリティドック（MENU・音量の2ボタン構成でSEでも完全絶縁）
+ * 8) 下段中央ユーティリティドック（MENU・音量の2ボタン構成でSEでも完全絶縁）
  * -------------------------------------------------------------------------- */
 #utility-dock {
   position: absolute;
@@ -866,7 +747,7 @@ html, body {
 }
 
 /* --------------------------------------------------------------------------
- * 10) 右上公式 […] 直下 分離型いいね誘導アンカー（backdrop-filter 完全禁止）
+ * 9) 右上公式 […] 直下 分離型いいね誘導アンカー（backdrop-filter 完全禁止）
  * -------------------------------------------------------------------------- */
 #like-guide-anchor {
   position: fixed;
@@ -919,7 +800,7 @@ html, body {
 }
 
 /* --------------------------------------------------------------------------
- * 11) ボトムシートメニュー（CHAT / CUSTOM / PLAYERS / 製作者・下部84pxスペーサー）
+ * 10) ボトムシートメニュー（CHAT / CUSTOM / PLAYERS / 製作者・下部84pxスペーサー）
  * -------------------------------------------------------------------------- */
 #menu-overlay {
   display: none;
@@ -1287,7 +1168,7 @@ html, body {
 }
 
 /* --------------------------------------------------------------------------
- * 12) 開始待機 ＆ シンプル得点リザルト オーバーレイモーダル（第7章 7.4 準拠）
+ * 11) 開始待機 ＆ シンプル得点リザルト オーバーレイモーダル（第7章 7.4 準拠）
  * -------------------------------------------------------------------------- */
 #overlay-modal {
   position: absolute;
@@ -1424,7 +1305,7 @@ html, body {
 }
 
 /* --------------------------------------------------------------------------
- * 13) マルチ1〜4位確定リザルトテーブル（#overlay-modal 内共通カード拡張）
+ * 12) マルチ1〜4位確定リザルトテーブル（#overlay-modal 内共通カード拡張）
  * -------------------------------------------------------------------------- */
 .multi-rank-list {
   display: flex;
@@ -1537,7 +1418,7 @@ html, body {
 }
 
 /* --------------------------------------------------------------------------
- * 14) 端末サイズ別レスポンシブ最適化（iPhone SE 375px / Pro Max 430px / 低高画面）
+ * 13) 端末サイズ別レスポンシブ最適化（iPhone SE 375px / Pro Max 430px / 低高画面）
  * -------------------------------------------------------------------------- */
 @media (max-width: 380px) {
   :root {

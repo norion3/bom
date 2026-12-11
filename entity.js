@@ -1,14 +1,14 @@
 /**
  * entity.js
- * @version v2.1 (Stage B Multi-Player Host-Authority / Guest-Visual Split, PvP Self-Authority Hit Checks & 180s Survival/Score Match-End - Phase 30)
+ * @version v2.2 (Bomberman 3-Phase Cross-Blast Heatwave Animation with Root-Pivot & Hint Float-Text Removal - Phase U4)
  * @changes
- *   - ソロモード（gameState.mode === 'solo'）の全挙動（200秒ポンタン襲来・30秒無敵ボーナス面・扉開錠・0.05sドミノ誘爆・アイテム/扉誤爆敵8体湧き・敵8種AI・デバッグ検証ヘルパー3種）を v2.0 のまま 100% 維持
- *   - マルチモードでのホスト権威／ゲスト描画分岐を実装（ホスト起爆時に NetworkManager.sendDetonate() を即時送出、ゲストは爆弾の火花/警告脈動ビジュアル更新と爆風/敵の自機被弾判定のみ担当し独自起爆や敵AI進行を行わない）
- *   - 対人自己判定主義に基づく爆風・敵接触判定を実装（ローカル自機 getLocalPlayer() およびマルチ・ホスト管理下の空き枠CPUボットに対して hurtPlayerSlot(slot, reason, killerSlot) を適用し、爆風キラー bl.ownerSlot を正確伝播）
- *   - マルチモード・ホスト権威時の敵8種AI追跡対象を最寄りの生存アクティブプレイヤーへ動的解決し、全4スロットへの公平な追跡挙動を実現
- *   - マルチ用11x19盤面の制限時間カウントダウン（180秒）およびサバイバル（生存1名以下）／タイムアップ決着判定（1〜4位順位算出・packRankTuple生成・NetworkManager.sendMatchEnd()送出・registerEntityCallbacks / checkMultiMatchEnd 公開）を実装
+ *   - detonateBomb() の爆風生成で acquireBlastMesh(wx, wz, cellInfo.dirIdx, cellInfo.isEnd) を呼び出し、中心クロスハブ／中間連続丸みビーム／先端穂先チップの3種バリアント＆向きと完全連動
+ *   - updateBlasts() の爆風アニメーションを「①距離ディレイ 0.008s 根元ピボット展開（0フレーム目 thick 0.55 開始→オーバーシュート 1.18）→ ②灼熱ピーク高速メラメラ脈動（52rad/s）→ ③長さ 1.00 固定・太さ細絞り収束（0.06）＋中心白熱衝撃波リング（0.40→1.40）」へ刷新し、千切れゼロの王道十字火炎を実現
+ *   - プレイ中のヒント・ネタバレ系フローティング文字（EXIT FOUND! / EXIT OPEN! / TIME UP! PONTAN x10!）を撤去し、音と3Dビジュアルのみで直感伝達する初代ボンバーマン仕様へ統一
+ *   - 上記以外のソロ全機能・マルチホスト権威/ゲスト描画分岐・対人自己判定主義・180秒決着判定・デバッグヘルパー3種は v2.1 のまま 100% 維持
  *
  * @history
+ *   - v2.1 (Phase 30): Stage B マルチプレイ ホスト権威／ゲスト描画分岐・対人自己判定主義（hurtPlayerSlot / killerSlot 伝播）・マルチ敵最寄り追跡・180秒サバイバル/スコア1〜4位決着判定を実装
  *   - v2.0 (Phase 12): 縦型スクロールボンバーマン専用の爆弾・0.05sドミノ誘爆・十字爆風・ソフトレンガ・出口扉・敵8種AI（壁通過リフトアップ・ポンタン炎）・200秒ポンタン襲来・30秒無敵ボーナス面・デバッグ検証ヘルパー3種を実装
  *
  * Tier 3 業務モジュール：爆弾・十字爆風・敵8種AI・扉＆制限時間進行・マルチ決着判定・デバッグ検証アクション管理
@@ -109,6 +109,9 @@ const ENEMY_HIT_RADIUS = 0.34;
 
 /** 爆風セルの当たり判定半幅（1.0u マスよりわずかに絞り角かすり理不尽死を防止） */
 const BLAST_HIT_HALF = 0.41;
+
+/** 爆風の距離あたり展開ディレイ（秒：火力5先端でも 0.04s ≒ 2.4F で視覚と判定を両立） */
+const BLAST_DIST_DELAY_SEC = 0.008;
 
 /** 敵AI方向選択用の事前確保候補バッファ（ゼロアロケーション） */
 const _dirCandidates = [0, 0, 0, 0];
@@ -312,7 +315,6 @@ function triggerTimeoutPontanWave() {
 
   sound.playPontanAlert();
   triggerHazardReaction('angry');
-  enqueueFloatText(player.x, 1.48, player.z, 'TIME UP! PONTAN x10!', 'rose');
 }
 
 /**
@@ -449,7 +451,6 @@ function updateStageTimeAndDoor(dt, inReadyGrace, isMulti, isMultiGuest) {
         const dz = gridToWorldZ(door.row, rows);
         sound.playDoorUnlock();
         spawnParticles(dx, 0.45, dz, 0x34d399, 16, 5.2);
-        enqueueFloatText(dx, 1.35, dz, 'EXIT OPEN!', 'emerald');
       }
     }
   }
@@ -548,8 +549,8 @@ function detonateBomb(bomb, isMulti) {
     const wx = gridToWorldX(c, cols);
     const wz = gridToWorldZ(r, rows);
 
-    // 1) 爆風エンティティ生成（O(1) プールから借り出し）
-    const blastMesh = acquireBlastMesh(wx, wz);
+    // 1) 爆風エンティティ生成（O(1) プールから3種形状・向き設定付きで借り出し）
+    const blastMesh = acquireBlastMesh(wx, wz, cellInfo.dirIdx, cellInfo.isEnd);
     entities.blasts.push({
       col: c,
       row: r,
@@ -595,7 +596,6 @@ function detonateBomb(bomb, isMulti) {
           revealDoorVisual();
           sound.playDoorReveal();
           spawnParticles(wx, 0.35, wz, 0x38bdf8, 12, 4.6);
-          enqueueFloatText(wx, 1.25, wz, 'EXIT FOUND!', 'sky');
         }
       }
       continue;
@@ -742,7 +742,79 @@ function updateBombs(dt, isMulti, isMultiGuest) {
 }
 
 /**
- * 継続中の全十字爆風を更新（敵撃破＆連鎖倍率・対人自己判定主義プレイヤー被弾・スケール消滅＆プール返却）
+ * 1セル分の3種3層十字爆風メッシュへ、ボンバーマン風3フェーズ熱波アニメーションを適用（ゼロアロケーション）
+ * - フェーズ1 (p < 0.16): 距離ディレイ 0.008s 後に根元ピボット基準で高速突き抜け展開（thick 0.55→1.18, len 0.45→1.00）
+ * - フェーズ2 (p < 0.62): 長さ 1.00 固定で高速メラメラ脈動（52rad/s）
+ * - フェーズ3 (p >= 0.62): 長さ 1.00 固定のまま太さ軸のみを 0.06 へ鋭く細絞り収束（千切れ 0.000u）
+ * - 中心クロスハブは起爆瞬間（p < 0.26）に白熱衝撃波リングを 0.40→1.40 へ拡大表示
+ *
+ * @param {object} bl
+ * @param {number} simTimeSec
+ */
+function animateBlastMesh(bl, simTimeSec) {
+  const mesh = bl.mesh;
+  if (!mesh) return;
+
+  const maxLife = Math.max(0.01, safeFinite(bl.maxLife, BLAST_DURATION_SEC));
+  const elapsed = Math.max(0, maxLife - safeFinite(bl.life, 0));
+  const dist = Math.max(0, safeFinite(bl.dist, 0));
+  const delay = dist * BLAST_DIST_DELAY_SEC;
+  const effDuration = Math.max(0.05, maxLife - delay);
+  const p = clamp((elapsed - delay) / effDuration, 0, 1);
+
+  let thickScale = 1.0;
+  let lenScale = 1.0;
+
+  if (p < 0.16) {
+    // ① 炸裂・突き抜け展開（出現0フレーム目から thick 0.55 / len 0.45 で描画し判定と同期）
+    const u = p / 0.16;
+    thickScale = 0.55 + u * 0.63; // 0.55 -> 1.18 オーバーシュート膨張
+    lenScale = 0.45 + u * 0.55;   // 0.45 -> 1.00 根元から先端へ突き抜け
+  } else if (p < 0.62) {
+    // ② 灼熱ピーク ＆ 高速メラメラ脈動
+    const flicker = Math.sin(simTimeSec * 52.0 + dist * 1.5 + (bl.col + bl.row) * 0.7) * 0.10;
+    thickScale = 1.02 + flicker;
+    lenScale = 1.00;
+  } else {
+    // ③ 連結維持（長さ 1.00 固定）・太さ軸のみ鋭く細絞り収束
+    const u = (p - 0.62) / 0.38;
+    const ease = 1.0 - u;
+    thickScale = 0.06 + ease * ease * 0.96; // 1.02 -> 0.06
+    lenScale = 1.00;
+  }
+
+  const heightScale = clamp(0.22 + thickScale * 0.78, 0.08, 1.18);
+  const refs = mesh.userData && mesh.userData.blastRefs;
+
+  if (!refs) {
+    mesh.scale.set(thickScale, heightScale, lenScale);
+    return;
+  }
+
+  const variant = mesh.userData.blastVariant || 'center';
+
+  if (variant === 'center') {
+    refs.center.scale.set(thickScale, heightScale, thickScale);
+    if (refs.ring) {
+      if (p < 0.26) {
+        const ru = p / 0.26;
+        const desiredRing = 0.40 + ru * 1.00; // 0.40 -> 1.40
+        const comp = desiredRing / Math.max(0.2, thickScale);
+        refs.ring.visible = true;
+        refs.ring.scale.set(comp, 1.0, comp);
+      } else {
+        refs.ring.visible = false;
+      }
+    }
+  } else if (variant === 'tip') {
+    refs.tipPivot.scale.set(thickScale, heightScale, lenScale);
+  } else {
+    refs.midPivot.scale.set(thickScale, heightScale, lenScale);
+  }
+}
+
+/**
+ * 継続中の全十字爆風を更新（敵撃破＆連鎖倍率・対人自己判定主義プレイヤー被弾・3フェーズ熱波アニメ＆プール返却）
  * @param {number} dt 秒
  * @param {boolean} isMulti
  * @param {boolean} isMultiGuest
@@ -751,6 +823,7 @@ function updateBlasts(dt, isMulti, isMultiGuest) {
   if (entities.blasts.length === 0) return;
 
   const lp = getLocalPlayer();
+  const simTimeSec = gameState.simTimeSec;
 
   for (let i = entities.blasts.length - 1; i >= 0; i--) {
     const bl = entities.blasts[i];
@@ -836,14 +909,8 @@ function updateBlasts(dt, isMulti, isMultiGuest) {
       }
     }
 
-    // 4) 3層爆風メッシュの膨張→収縮アニメーション
-    if (bl.mesh) {
-      const ratio = clamp(bl.life / Math.max(0.01, bl.maxLife), 0, 1);
-      const pulse = ratio > 0.72
-        ? (0.75 + ((1.0 - ratio) / 0.28) * 0.35)
-        : (0.22 + (ratio / 0.72) * 0.88);
-      bl.mesh.scale.set(pulse, 0.45 + pulse * 0.65, pulse);
-    }
+    // 4) 3種3層十字爆風メッシュの3フェーズ熱波＆中心衝撃リングアニメーション
+    animateBlastMesh(bl, simTimeSec);
   }
 }
 

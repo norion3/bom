@@ -1,17 +1,18 @@
 /**
  * dom_ui.js
- * @version v2.2 (Main UI DOM Slimming after Debug & Lobby/Waiting Extraction + Lightweight Debug Bridge - Refactor Phase R4)
+ * @version v2.3 (Offscreen Markers, 30FPS Mini-Radar & Hint Texts Removal - Phase U7)
  * @changes
- *   - debug_tools.js (v1.0) へ移設済みのデバッグ専用SVG・buildDebugMarkup()・デバッグパネル関連 DOM参照および syncDebugPanelUI / openDebugPanel / closeDebugPanel を除去
- *   - lobby_ui.js (v1.0) へ移設済みのロビー＆待機室専用SVG・buildLobbyAndWaitingMarkup()・ロビー/待機室関連 DOM参照および showLobbyOverlay / hideLobbyOverlay / showWaitingOverlay / hideWaitingOverlay / updateWaitingMembersUI / setWaitingHostControls を除去
- *   - input.js（無修正保護）・debug_tools.js（動的 import()）・main.js 互換の軽量デバッグ状態ブリッジ（isDebugPanelOpen / setDebugPanelOpenState および uiRefs.btnDebug 参照枠）を残置
- *   - 本編上段30px HUD（ソロ＆マルチ対応）・上下オフスクリーン方向マーカー・30FPSレーダー枠・高空弾幕コンテナ・大型仮想ジョグ＆A/Bボタン・ボトムシートメニュー・開始/ソロ/マルチ1〜4位リザルトモーダル・3パスバッチDOMフローティング・updateLayout() を 100% 維持
+ *   - 不要となった上下オフスクリーン方向マーカーの SVG（SVG_ARROW_UP / SVG_ARROW_DOWN）・DOM（#offscreen-top / #offscreen-bottom）・キャッシュ（offscreenCache / _visZOut）・updateOffscreenIndicators() および専用インポート（gridToWorldZ / getVisibleZBounds / stageRuntime）を撤去
+ *   - 不要となった右上 30FPS 縦型ミニレーダーの SVG（SVG_RADAR）・DOM（#radar-dock / #btn-radar / #radar-box / #radar-canvas）および uiRefs 参照を撤去
+ *   - 開始待機モーダルのヒント説明文（#modal-desc）およびステージバナーのヒント・ネタバレ説明文（#stage-banner-sub）を非表示化し、シンプルなタイトル・ステージ見出し構成へ統一
+ *   - 上記以外の本編上段30px HUD（ソロ＆マルチ対応）・高空弾幕コンテナ・大型仮想ジョグ＆A/Bボタン・ボトムシートメニュー・開始/ソロ/マルチ1〜4位リザルトモーダル・軽量デバッグ状態ブリッジ・3パスバッチDOMフローティング・8イベント安全タップ・updateLayout() は v2.2 のまま 100% 維持
  *
  * @history
+ *   - v2.2 (Refactor Phase R4): debug_tools.js 移設分のデバッグ DOM/API および lobby_ui.js 移設分のロビー/待機室 DOM/API を除去し、軽量デバッグ状態ブリッジ（isDebugPanelOpen / setDebugPanelOpenState / uiRefs.btnDebug 枠）を残置してスリム化
  *   - v2.1 (Phase 32): Stage B マルチプレイロビー・マッチング待機室・マルチ1〜4位確定リザルトテーブル（showMultiResultModal）・スロット不変マルチHUD表示を追加
  *   - v2.0 (Phase 17): 縦型スクロールボンバーマン専用ゼロ絵文字SVG DOM・上段30px HUD差分更新・上下オフスクリーン方向マーカー・メニュー/レーダー/弾幕マウント・3パスバッチDOMフローティング・8イベント安全タップ・フル機能デバッグパネルを実装
  *
- * Tier 4 UIモジュール：本編DOM構築・カスタムSVG描画・HUD/オフスクリーン差分更新・モーダル＆レイアウト自動調節
+ * Tier 4 UIモジュール：本編DOM構築・カスタムSVG描画・HUD差分更新・モーダル＆レイアウト自動調節
  */
 
 import {
@@ -37,14 +38,9 @@ import {
 } from './constants.js?v=1';
 
 import {
-  gridToWorldZ
-} from './stages.js?v=1';
-
-import {
   gameState,
   players,
   player,
-  stageRuntime,
   entities,
   viewportState,
   pendingFloatTextQueue,
@@ -53,10 +49,7 @@ import {
 
 import { isSoundEnabled } from './audio.js?v=1';
 import { world3D } from './world.js?v=1';
-import {
-  projectWorldToScreen,
-  getVisibleZBounds
-} from './camera.js?v=1';
+import { projectWorldToScreen } from './camera.js?v=1';
 import { NetworkManager } from './network.js?v=1';
 
 /* ============================================================================
@@ -85,15 +78,6 @@ const SVG_MENU =
     '<line x1="4" y1="7" x2="20" y2="7"/>' +
     '<line x1="4" y1="12" x2="20" y2="12"/>' +
     '<line x1="4" y1="17" x2="20" y2="17"/>' +
-  '</svg>';
-
-/** 30FPS 縦型ミニレーダー開閉ボタン：マップグリッドアイコン */
-const SVG_RADAR =
-  '<svg class="util-btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<rect x="5" y="3" width="14" height="18" rx="2.5" fill="currentColor" fill-opacity="0.14"/>' +
-    '<line x1="5" y1="9" x2="19" y2="9"/>' +
-    '<line x1="5" y1="15" x2="19" y2="15"/>' +
-    '<circle cx="12" cy="12" r="1.8" fill="currentColor"/>' +
   '</svg>';
 
 /** Aボタン（爆弾設置）：文字なし・導火線＆スパーク付きクラシックボム */
@@ -143,17 +127,6 @@ const SVG_TIMER =
     '<circle cx="10" cy="11" r="6.8"/>' +
     '<path d="M10 7.6V11l2.4 1.6"/>' +
     '<line x1="7.5" y1="2.2" x2="12.5" y2="2.2"/>' +
-  '</svg>';
-
-/** 上下オフスクリーン矢印アイコン */
-const SVG_ARROW_UP =
-  '<svg class="offscreen-svg" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">' +
-    '<path d="M6 1.5L11 9.5H1L6 1.5z"/>' +
-  '</svg>';
-
-const SVG_ARROW_DOWN =
-  '<svg class="offscreen-svg" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">' +
-    '<path d="M6 10.5L1 2.5H11L6 10.5z"/>' +
   '</svg>';
 
 /** メニュータブ ＆ 閉じる ＆ リンクアイコン */
@@ -213,17 +186,9 @@ export const uiRefs = {
   hudTime: null,
   powerBarWrap: null,
   powerBar: null,
-  offscreenTop: null,
-  offscreenTopLabel: null,
-  offscreenBottom: null,
-  offscreenBottomLabel: null,
   stageBanner: null,
   stageBannerCode: null,
   stageBannerSub: null,
-  radarDock: null,
-  btnRadar: null,
-  radarBox: null,
-  radarCanvas: null,
   danmakuContainer: null,
   controlsDeckEl: null,
   jogZone: null,
@@ -274,16 +239,6 @@ const hudCache = {
   debugBtnHidden: null
 };
 
-/** オフスクリーン方向マーカー前回値キャッシュ */
-const offscreenCache = {
-  topVisible: false,
-  topExit: false,
-  topText: '',
-  botVisible: false,
-  botExit: false,
-  botText: ''
-};
-
 /** ジョグ方向ドット前回値キャッシュ */
 const jogDotCache = {
   up: false,
@@ -322,7 +277,6 @@ const floatCleanupMap = new Map();
 const pendingFloatBatch = [];
 const recentScoreFloats = [];
 const _floatProjOut = { x: 0, y: 0, visible: false };
-const _visZOut = { zMin: -12, zMax: 12, lookZ: 0 };
 
 const MAX_ACTIVE_FLOAT_NODES = 20;
 const FLOAT_SCREEN_PAD_X = 10;
@@ -464,20 +418,10 @@ export function mountDOM() {
       '</div>' +
     '</header>' +
 
-    // 上下オフスクリーン方向マーカー（画面外の敵数・開錠扉）
-    `<div id="offscreen-top" class="offscreen-indicator" aria-hidden="true">${SVG_ARROW_UP}<span id="offscreen-top-label"></span></div>` +
-    `<div id="offscreen-bottom" class="offscreen-indicator" aria-hidden="true">${SVG_ARROW_DOWN}<span id="offscreen-bottom-label"></span></div>` +
-
-    // ステージ開始・切替バナー
+    // ステージ開始・切替バナー（見出し1行のみ・ヒント文非表示）
     '<div id="stage-banner" aria-live="polite">' +
       '<span id="stage-banner-code">STAGE 01</span>' +
-      '<span id="stage-banner-sub">すべての敵を倒して出口の扉を開けろ！</span>' +
-    '</div>' +
-
-    // 上段右 30FPS 縦型ミニレーダー（デフォルト OFF・1タップ開閉）
-    '<div id="radar-dock">' +
-      `<div id="btn-radar" role="button" tabindex="0" aria-label="ミニマップ切替">${SVG_RADAR}</div>` +
-      '<div id="radar-box"><canvas id="radar-canvas" width="132" height="300"></canvas></div>' +
+      '<span id="stage-banner-sub" style="display:none;"></span>' +
     '</div>' +
 
     // 高空4レーン弾幕チャットコンテナ
@@ -515,7 +459,7 @@ export function mountDOM() {
       '<div class="modal-card" id="modal-card">' +
         '<div id="modal-badge" class="modal-badge">VERTICAL BOMBER</div>' +
         '<h1 id="modal-title" class="modal-title">BOMBER VERTICAL</h1>' +
-        '<p id="modal-desc" class="modal-desc">レンガを爆破してパワーアップ＆出口の扉を見つけ出せ！</p>' +
+        '<p id="modal-desc" class="modal-desc" style="display:none;"></p>' +
         '<div id="modal-score-box" class="modal-score-box is-hidden">' +
           '<span class="modal-score-label">SCORE</span>' +
           '<span id="modal-score-val">0</span>' +
@@ -545,17 +489,9 @@ export function mountDOM() {
   uiRefs.hudTime = appRoot.querySelector('#hud-time');
   uiRefs.powerBarWrap = appRoot.querySelector('#power-bar-wrap');
   uiRefs.powerBar = appRoot.querySelector('#power-bar');
-  uiRefs.offscreenTop = appRoot.querySelector('#offscreen-top');
-  uiRefs.offscreenTopLabel = appRoot.querySelector('#offscreen-top-label');
-  uiRefs.offscreenBottom = appRoot.querySelector('#offscreen-bottom');
-  uiRefs.offscreenBottomLabel = appRoot.querySelector('#offscreen-bottom-label');
   uiRefs.stageBanner = appRoot.querySelector('#stage-banner');
   uiRefs.stageBannerCode = appRoot.querySelector('#stage-banner-code');
   uiRefs.stageBannerSub = appRoot.querySelector('#stage-banner-sub');
-  uiRefs.radarDock = appRoot.querySelector('#radar-dock');
-  uiRefs.btnRadar = appRoot.querySelector('#btn-radar');
-  uiRefs.radarBox = appRoot.querySelector('#radar-box');
-  uiRefs.radarCanvas = appRoot.querySelector('#radar-canvas');
   uiRefs.danmakuContainer = appRoot.querySelector('#danmaku-container');
   uiRefs.controlsDeckEl = appRoot.querySelector('#controls-deck');
   uiRefs.jogZone = appRoot.querySelector('#jog-zone');
@@ -591,7 +527,7 @@ export function mountDOM() {
     }, { passive: false });
   }
 
-  // HUD・オフスクリーンキャッシュ初期化
+  // HUD キャッシュ初期化
   hudCache.stageText = '';
   hudCache.isBonus = false;
   hudCache.livesText = '';
@@ -607,13 +543,6 @@ export function mountDOM() {
   hudCache.remoteReady = null;
   hudCache.soundOn = null;
   hudCache.debugBtnHidden = null;
-
-  offscreenCache.topVisible = false;
-  offscreenCache.topExit = false;
-  offscreenCache.topText = '';
-  offscreenCache.botVisible = false;
-  offscreenCache.botExit = false;
-  offscreenCache.botText = '';
 
   isMounted = true;
   isModalOpen = false;
@@ -755,7 +684,7 @@ export function bindSafeTap(el, onTap, options = {}) {
 }
 
 /* ============================================================================
- * 5. 音量ボタン同期・ジョグ方向ドット・HUD 差分更新・上下オフスクリーンマーカー
+ * 5. 音量ボタン同期・ジョグ方向ドット・HUD 差分更新
  * ========================================================================== */
 
 /**
@@ -1017,78 +946,6 @@ export function updateHUD(force = false) {
   }
 }
 
-/**
- * 上下オフスクリーン方向マーカー（開錠扉優先・画面外敵数カウント）を差分更新
- */
-export function updateOffscreenIndicators() {
-  if (!isMounted) return;
-
-  if (gameState.phase !== 'playing') {
-    if (offscreenCache.topVisible) {
-      offscreenCache.topVisible = false;
-      if (uiRefs.offscreenTop) uiRefs.offscreenTop.classList.remove('is-visible');
-    }
-    if (offscreenCache.botVisible) {
-      offscreenCache.botVisible = false;
-      if (uiRefs.offscreenBottom) uiRefs.offscreenBottom.classList.remove('is-visible');
-    }
-    return;
-  }
-
-  const vis = getVisibleZBounds(_visZOut);
-  const rows = stageRuntime.rows || 25;
-
-  let topEnemies = 0;
-  let botEnemies = 0;
-  for (let i = 0; i < entities.enemies.length; i++) {
-    const en = entities.enemies[i];
-    if (!en || !en.alive) continue;
-    if (en.z < vis.zMin) topEnemies++;
-    else if (en.z > vis.zMax) botEnemies++;
-  }
-
-  let topExit = false;
-  let botExit = false;
-  const door = stageRuntime.door;
-  if (door.exists && door.revealed && door.open) {
-    const dz = gridToWorldZ(door.row, rows);
-    if (dz < vis.zMin) topExit = true;
-    else if (dz > vis.zMax) botExit = true;
-  }
-
-  const topVisible = topExit || topEnemies > 0;
-  const topText = topExit ? 'EXIT OPEN' : (topEnemies > 0 ? `ENEMY x${topEnemies}` : '');
-
-  const botVisible = botExit || botEnemies > 0;
-  const botText = botExit ? 'EXIT OPEN' : (botEnemies > 0 ? `ENEMY x${botEnemies}` : '');
-
-  if (offscreenCache.topVisible !== topVisible) {
-    offscreenCache.topVisible = topVisible;
-    if (uiRefs.offscreenTop) uiRefs.offscreenTop.classList.toggle('is-visible', topVisible);
-  }
-  if (offscreenCache.topExit !== topExit) {
-    offscreenCache.topExit = topExit;
-    if (uiRefs.offscreenTop) uiRefs.offscreenTop.classList.toggle('is-exit', topExit);
-  }
-  if (offscreenCache.topText !== topText) {
-    offscreenCache.topText = topText;
-    if (uiRefs.offscreenTopLabel) uiRefs.offscreenTopLabel.textContent = topText;
-  }
-
-  if (offscreenCache.botVisible !== botVisible) {
-    offscreenCache.botVisible = botVisible;
-    if (uiRefs.offscreenBottom) uiRefs.offscreenBottom.classList.toggle('is-visible', botVisible);
-  }
-  if (offscreenCache.botExit !== botExit) {
-    offscreenCache.botExit = botExit;
-    if (uiRefs.offscreenBottom) uiRefs.offscreenBottom.classList.toggle('is-exit', botExit);
-  }
-  if (offscreenCache.botText !== botText) {
-    offscreenCache.botText = botText;
-    if (uiRefs.offscreenBottomLabel) uiRefs.offscreenBottomLabel.textContent = botText;
-  }
-}
-
 /* ============================================================================
  * 6. オプティカルセンター動的カード配置 ＆ 開始／リザルト／マルチ1〜4位モーダル・バナー制御
  * ========================================================================== */
@@ -1127,7 +984,7 @@ export function scheduleModalCentering() {
 }
 
 /**
- * 初回起動時の開始待機モーダルを表示（自動開始禁止：第3章 3.4 準拠）
+ * 初回起動時の開始待機モーダルを表示（自動開始禁止：第3章 3.4 準拠・ヒント文非表示）
  */
 export function showStartModal() {
   if (!uiRefs.overlayModal) return;
@@ -1146,8 +1003,8 @@ export function showStartModal() {
     uiRefs.modalTitle.style.display = '';
   }
   if (uiRefs.modalDesc) {
-    uiRefs.modalDesc.textContent = 'レンガを爆破してパワーアップ＆出口の扉を見つけ出せ！';
-    uiRefs.modalDesc.style.display = '';
+    uiRefs.modalDesc.textContent = '';
+    uiRefs.modalDesc.style.display = 'none';
   }
   if (uiRefs.modalScoreBox) uiRefs.modalScoreBox.classList.add('is-hidden');
   if (uiRefs.modalMultiRanks) uiRefs.modalMultiRanks.classList.add('is-hidden');
@@ -1324,11 +1181,10 @@ export function hideModal(immediate = false) {
 }
 
 /**
- * ステージ開始・切替・ボーナス突入時の短時間バナーを表示
+ * ステージ開始・切替・ボーナス突入時の短時間バナーを表示（見出し1行のみ・ヒント文非表示）
  * @param {string} codeText
- * @param {string} [subText]
  */
-export function showStageBanner(codeText, subText = '') {
+export function showStageBanner(codeText) {
   if (!uiRefs.stageBanner) return;
 
   if (bannerHideTimerId !== null) {
@@ -1340,7 +1196,8 @@ export function showStageBanner(codeText, subText = '') {
     uiRefs.stageBannerCode.textContent = String(codeText || 'STAGE 01');
   }
   if (uiRefs.stageBannerSub) {
-    uiRefs.stageBannerSub.textContent = String(subText || '');
+    uiRefs.stageBannerSub.textContent = '';
+    uiRefs.stageBannerSub.style.display = 'none';
   }
 
   uiRefs.stageBanner.classList.add('is-visible');

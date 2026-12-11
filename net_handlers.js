@@ -1,12 +1,12 @@
 /**
  * net_handlers.js
- * @version v2.0 (Vertical Bomberman Unified Network Receiver, 350ms Predictive Bomb Rollback, 209bit Board Restore & Unified Danmaku Chat - Phase 26)
+ * @version v2.1 (3-Variant Cross Blast Alignment for Guest Remote Detonation - Phase U5)
  * @changes
- *   - 旧アプリB v42.0.0 のスネーク用ハンドラ（Snake / leaderboard-list / FoodPicked / DropCluster / _handleCustomMessage モンキーパッチ）を撤廃し、NetworkManager.setCallbacks() へ完全一元結線
- *   - リモートプレイヤー座標・回転・能力・4色パレット・3種モーフ・生存状態のリアルタイム反映およびフレームレート非依存の滑らか補間 updateRemoteInterpolation(dt) を実装
- *   - ホスト権威の爆弾設置検証（onBombReq）・リモコン起爆検証（onRemoteReq）およびゲスト側 350ms 予測爆弾登録＆自動ロールバック機構（registerPredictedBomb / pruneExpiredPredictedBombs / onBombAck）を実装
- *   - 起爆＆十字爆風リモート再現（onDetonate・二重起爆防止キャッシュ付）、爆弾/敵8種/アイテム補完同期（onBombsSync / onEnemiesSync / onItemsSync / onItemPicked）、残り時間 tl の平滑追従同期（onTimeLeftSync）、および Late Join / ホスト移譲用 209bit 盤面復元（onBoardSnapshot）を実装
- *   - 対人自己判定主義に基づく被弾申告反映（onPlayerHit）・試合決着1〜4位受信（onMatchEnd）・スロット不変ホスト昇格/降格結線（handleHostMigration / handleHostSurrender）・4色カスタムカラー連動チャット弾幕一元表示（onChatReceived）を実装
+ *   - ゲスト側 replayRemoteDetonation() 内の acquireBlastMesh(wx, wz) 呼び出しを acquireBlastMesh(wx, wz, cellInfo.dirIdx, cellInfo.isEnd) へ更新し、マルチプレイ時でもホスト・ゲスト双方で中心クロスハブ／中間連続丸みビーム／先端丸み穂先チップの3種十字火炎が完全一致するよう整合
+ *   - ヘッダーへ @history 来歴セクションを追加（上記爆風バリアント連動以外の全通信ハンドラ・予測ロールバック・補間・209bit盤面復元・チャット弾幕受信ロジックは v2.0 のまま 100% 維持）
+ *
+ * @history
+ *   - v2.0 (Phase 26): 縦型スクロールボンバーマン専用マルチ受信ハンドラ一元結線・リモートプレイヤー＆敵補間・ホスト権威 BOMB_REQ / REMOTE_REQ 検証＆ゲスト 350ms 予測爆弾ロールバック・起爆リモート再現・残り時間 tl 平滑同期・Late Join 209bit盤面復元・対人自己判定被弾申告・1〜4位決着受信・4色連動チャット弾幕受信を実装
  *
  * Tier 3 通信モジュール：マルチプレイ全受信パケットのゲーム世界反映・予測ロールバック・補間エンジン
  */
@@ -459,7 +459,7 @@ function replayRemoteDetonation(det) {
     const wx = gridToWorldX(c, cols);
     const wz = gridToWorldZ(r, rows);
 
-    const blastMesh = acquireBlastMesh(wx, wz);
+    const blastMesh = acquireBlastMesh(wx, wz, cellInfo.dirIdx, cellInfo.isEnd);
     entities.blasts.push({
       col: c,
       row: r,
