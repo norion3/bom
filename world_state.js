@@ -1,12 +1,14 @@
 /**
  * world_state.js
- * @version v2.0 (Vertical Bomberman Single State Store, 4-Slot Players, Classic Powerups, Chain Scoring & Debug Support - Phase 3)
+ * @version v2.1 (Secret Bonus Single State Store stageRuntime.secret & Infinite-Farm Prevention claimedSecretKeys - Phase F3)
  * @changes
- *   - GRAVITY公式スコア送信 reportFinalScoreOnce() へ「ソロプレイ限定かつデバッグ無効時のみ送信」ガード（ENABLE_DEBUG_TOOLS || gameState.mode !== 'solo'）を追加
- *   - gameState / stageRuntime / players[4]（player = players[0] エイリアス）/ debugConfig を縦型スクロールボンバーマン仕様へ刷新（全50面・30秒無敵ボーナス面・200秒タイマー＆ポンタン襲来・事前確保 Uint8Array 盤面インプレース更新）
- *   - 共有エンティティ配列 entities（bombs / blasts / enemies / items / particles）のインプレース更新＆強参照切断・一元パージ purgeWorldState()・世代管理タイマーを実装
- *   - 初代ボンバーマン忠実の永続3種（火力/爆弾/スピード）維持・一時5種（リモコン/壁通過/爆弾通過/ファイヤーマン/パーフェクト）ミス時消失処理、同一 chainId 同時撃破倍率（x1〜x8）計算、3層遮断付きデバッグ装備適用ヘルパーを実装
- *   - 3D X-Z 縦スクロール平面対応のゼロアロケーション 3パスDOMフローティング予約キュー（wx, wy, wz）を実装
+ *   - 同一ラン内の同一周回・同一面でミス再挑戦してもシークレットボーナスを二重取得できないよう、gameState.claimedSecretKeys（Set・initNewRunState() のみでクリア）およびヘルパー markCurrentStageSecretClaimed() を追加
+ *   - 循環参照ゼロの単一状態ストア（SSOT）として stageRuntime.secret（出現・回収・3Dメッシュ参照・全6種シークレット条件トラッキング用カウンタ＆フラグ）を追加
+ *   - purgeWorldState() での stageRuntime.secret 強参照切断＆リセット、prepareStageState() でのソロ通常面かつ未取得時のみの有効化（マルチ・ボーナス面・取得済み面は無効化）、および initNewRunState() での claimedSecretKeys 初期化を統合
+ *   - ヘッダーへ @history 来歴セクションを追加（上記以外の全状態・スコア送信ガード・配列インプレース管理・連鎖倍率・デバッグ適用・フローティング予約キューは v2.0 のまま 100% 維持）
+ *
+ * @history
+ *   - v2.0 (Phase 3): 縦型スクロールボンバーマン単一状態ストア（4スロットプレイヤー・全50面＆ボーナス面ランタイム・事前確保 Uint8Array 盤面・初代永続3種/一時5種・連鎖倍率x1〜x8・ソロ＆非デバッグ限定GRAVITY公式スコア確定瞬間1回送信・3パスDOMフローティング予約キュー・デバッグ装備適用）を実装
  *
  * Tier 1 基盤モジュール：全モジュールが共有する単一状態ストア（SSOT）・配列インプレース管理・スコア連携
  */
@@ -119,6 +121,9 @@ export const gameState = {
   /** GRAVITY公式スコア送信済みガード */
   hasReportedScore: false,
 
+  /** 同一ラン内のシークレットボーナス取得済みキー集合（`${loop}_${stageNum}`：ミス再挑戦による無限稼ぎ物理封鎖） */
+  claimedSecretKeys: new Set(),
+
   /** HUD ダーティフラグ（変化フレームのみDOM更新するための合図） */
   hudDirty: true
 };
@@ -215,7 +220,7 @@ export const players = Object.freeze([
 /** ローカル自機（players[0]）の直接エイリアス */
 export const player = players[0];
 
-/** 事前確保した最大盤面サイズ（11x25 = 275 セル）の固定 Uint8Array */
+/** 事前確保した最大盤面サイズ（11x35 = 385 セル）の固定 Uint8Array */
 const MAX_GRID_CELLS = GRID_COLS * SOLO_GRID_ROWS;
 
 /** 現在のステージ動的ギミック・盤面ランタイム状態 */
@@ -243,6 +248,28 @@ export const stageRuntime = {
     open: false,
     blastCooldown: 0,
     revealProtectUntil: 0
+  },
+
+  /** 初代オマージュ・シークレットボーナス単一状態ストア（ソロ通常面限定・循環参照ゼロ SSOT） */
+  secret: {
+    type: null,
+    claimed: false,
+    spawned: false,
+    collected: false,
+    col: 1,
+    row: 1,
+    x: 0,
+    z: 0,
+    mesh: null,
+
+    /** 条件トラッキング用ステート（全6種共通・ステージ単位でリセット） */
+    doorPassedWhileEnemiesAlive: false,
+    runTimerAfterDoor: 0,
+    cornersMask: 0,
+    chainDetonateCount: 0,
+    totalDetonateCount: 0,
+    bricksBrokenCount: 0,
+    killsWithoutBrickBreak: 0
   },
 
   /** ノーダメージ判定・初手猶予・扉誤爆敵スコア上限カウンタ */
@@ -433,7 +460,7 @@ export function clearAllSessionTimers() {
 }
 
 /* ============================================================================
- * 6. 入力リセット・スコア加算・連鎖同時撃破倍率・能力リセット＆デバッグ適用
+ * 6. 入力リセット・スコア加算・連鎖同時撃破倍率・能力リセット・シークレット確定＆デバッグ適用
  * ========================================================================== */
 
 /**
@@ -446,6 +473,48 @@ export function resetInputFields() {
   inputState.bombHeld = false;
   inputState.remotePressed = false;
   inputState.remoteHeld = false;
+}
+
+/**
+ * stageRuntime.secret の全フィールドを安全にインプレース初期化する内部ヘルパー
+ */
+function resetStageSecretState() {
+  const sec = stageRuntime.secret;
+  sec.type = null;
+  sec.claimed = false;
+  sec.spawned = false;
+  sec.collected = false;
+  sec.col = 1;
+  sec.row = 1;
+  sec.x = 0;
+  sec.z = 0;
+  sec.mesh = null;
+  sec.doorPassedWhileEnemiesAlive = false;
+  sec.runTimerAfterDoor = 0;
+  sec.cornersMask = 0;
+  sec.chainDetonateCount = 0;
+  sec.totalDetonateCount = 0;
+  sec.bricksBrokenCount = 0;
+  sec.killsWithoutBrickBreak = 0;
+}
+
+/**
+ * 現在の周回・ステージのシークレットボーナスを取得済みとして gameState.claimedSecretKeys へ確定登録
+ * （同一ラン内のミス再挑戦による無限稼ぎを物理封鎖）
+ * @returns {boolean} 初回確定登録に成功した場合 true
+ */
+export function markCurrentStageSecretClaimed() {
+  if (gameState.mode !== 'solo' || gameState.isBonusStage) return false;
+  const key = `${Math.max(1, Math.floor(safeFinite(gameState.loop, 1)))}_${clamp(Math.floor(safeFinite(gameState.stageNum, 1)), 1, TOTAL_STAGES)}`;
+  if (gameState.claimedSecretKeys.has(key)) {
+    stageRuntime.secret.claimed = true;
+    stageRuntime.secret.collected = true;
+    return false;
+  }
+  gameState.claimedSecretKeys.add(key);
+  stageRuntime.secret.claimed = true;
+  stageRuntime.secret.collected = true;
+  return true;
 }
 
 /**
@@ -598,8 +667,9 @@ export function applyDebugLoadout(cfg = {}) {
  * ========================================================================== */
 
 /**
- * 全エンティティ配列・連鎖マップ・タイマー・キューを一元パージ（参照乖離ゼロ）
+ * 全エンティティ配列・連鎖マップ・シークレット一時状態・タイマー・キューを一元パージ（参照乖離ゼロ）
  * ※3Dシーンからのメッシュ除去は呼び出し元（world.js の clearStageWorld）と連携して行う
+ * ※gameState.claimedSecretKeys は同一ラン内の無限稼ぎ封鎖のためここではクリアしない（initNewRunState のみでクリア）
  */
 export function purgeWorldState() {
   gameState.sessionId += 1;
@@ -611,6 +681,7 @@ export function purgeWorldState() {
   stageRuntime.doorBonusScoreCount = 0;
   stageRuntime.bonusSpawnTimer = 0;
   stageRuntime.chainKillCounts.clear();
+  resetStageSecretState();
 
   clearAllSessionTimers();
   resetInputFields();
@@ -715,6 +786,16 @@ export function prepareStageState(options = {}) {
     stageRuntime.door.revealProtectUntil = 0;
   }
 
+  // 3.5) シークレットボーナス状態ストア初期化（ソロ通常面かつ今ラン未取得時のみ有効）
+  resetStageSecretState();
+  if (mode === 'solo' && !isBonus && layout.stageDef && layout.stageDef.secretType) {
+    const claimKey = `${loopNum}_${stageNum}`;
+    const alreadyClaimed = gameState.claimedSecretKeys.has(claimKey);
+    stageRuntime.secret.claimed = alreadyClaimed;
+    stageRuntime.secret.collected = alreadyClaimed;
+    stageRuntime.secret.type = alreadyClaimed ? null : layout.stageDef.secretType;
+  }
+
   // 4) 隠しアイテムを entities.items へ事前登録（レンガ破壊で revealed = true 化）
   for (let i = 0; i < layout.hiddenItems.length; i++) {
     const hi = layout.hiddenItems[i];
@@ -773,7 +854,7 @@ export function prepareStageState(options = {}) {
 }
 
 /**
- * 新規ソロラン（スコア0・残機3・ステージ1・初期能力）を完全初期化
+ * 新規ソロラン（スコア0・残機3・ステージ1・初期能力・シークレット取得履歴リセット）を完全初期化
  * @param {boolean} [startPlaying=true] true で即時プレイ開始、false でタイトル待機状態
  * @returns {ReturnType<typeof generateStageLayout>}
  */
@@ -786,6 +867,7 @@ export function initNewRunState(startPlaying = true) {
   gameState.loop = 1;
   gameState.hasReportedScore = false;
   gameState.simTimeSec = 0;
+  gameState.claimedSecretKeys.clear();
 
   for (let s = 0; s < MAX_PLAYERS; s++) {
     players[s].score = 0;

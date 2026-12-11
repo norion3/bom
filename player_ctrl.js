@@ -1,16 +1,18 @@
 /**
  * player_ctrl.js
- * @version v2.2 (Multi-Player Defeated Host & CPU Permanent Item Drop Integration - Phase C7)
+ * @version v2.3 (Dual-Axis Footstep, 0.46s GameOver Delay Alignment & Solo Secret Bonus Tracking/Pickup - Phase F7)
  * @changes
- *   - world.js (v2.3) から循環参照ゼロのマルチ敗者アイテムドロップ関数 dropDefeatedPlayerItems() をインポート
- *   - マルチプレイ（gameState.mode === 'multi'）でホスト自機（hurtPlayer）またはホスト管理の空き枠CPUボット（hurtPlayerSlot）が撃破された際、ホスト権威で dropDefeatedPlayerItems() を呼び出して所持中の永続強化アイテム（火力・爆弾・スピード）を最大3個まで周囲空きマスへドロップするよう統合
- *   - ソロプレイ（gameState.mode === 'solo'）の全挙動および上記以外のマルチ移動・爆弾/リモコン予測同期・CPUボット・被弾申告ロジックは v2.1 のまま 100% 維持
+ *   - 歩行足音呼び出しを移動方向（縦/横）連動の sound.playStep(isVertical) へ更新し、audio.js (v2.3) の横ポコポコ／縦ピコピコ2音表現と統合
+ *   - ゲームオーバー確定時の sound.playGameOver(0.26) を sound.playGameOver(0.46) へ調整し、audio.js (v2.3) の 0.42s 強烈破裂ミス音との音被りを完全解消
+ *   - ソロ通常面限定シークレットボーナスの可視帯優先安全出現ヘルパー trySpawnStageSecret()（Phase F8 entity.js からも循環参照ゼロで共用）、条件トラッキング（B MARK: 敵生存中の露出扉通過 / GODDESS: 敵全滅後の四隅3箇所踏破 / FIZZ CAN: 扉通過後3秒連続走行）、および取得処理（markCurrentStageSecretClaimed() による無限稼ぎ封鎖・スコア加算・専用ジングル＆演出）を統合
+ *   - 上記3点以外のソロ/マルチ移動・爆弾/リモコン予測同期・CPUボット・敗者アイテムドロップ・被弾/クリア遷移は v2.2 のまま 100% 維持
  *
  * @history
+ *   - v2.2 (Phase C7): マルチプレイでホスト自機（hurtPlayer）またはホスト管理CPU（hurtPlayerSlot）が撃破された際、world.js の dropDefeatedPlayerItems() で永続強化アイテム（最大3個）を盤面ドロップするよう統合
  *   - v2.1 (Phase 29): Stage B マルチプレイのスロット不変制御（getLocalPlayer）・ホスト管理CPUボット（updateMultiCpuBots）・350ms予測爆弾/リモコン同期・対人自己判定主義被弾申告（hurtPlayer / hurtPlayerSlot）を実装
  *   - v2.0 (Phase 11): 縦型スクロールボンバーマン専用の X-Z グリッド移動（0.40u 自動コーナースライド・0.83u 爆弾脱出）、爆弾設置/リモコンFIFO、初代8アイテム、GOD MODE、扉クリア・ボーナス面・50面ED・ゲームオーバー遷移を実装
  *
- * Tier 3 業務モジュール：プレイヤー移動・爆弾設置/リモコン起爆・アイテム取得・CPUボット・被弾/勝敗確定遷移
+ * Tier 3 業務モジュール：プレイヤー移動・爆弾設置/リモコン起爆・アイテム/シークレット取得・CPUボット・被弾/勝敗確定遷移
  */
 
 import {
@@ -31,6 +33,8 @@ import {
   CELL_TYPE,
   ITEM_TYPES,
   ITEM_META,
+  SECRET_TYPES,
+  SECRET_META,
   TOTAL_STAGES,
   SCORE_VALUES,
   AFTERGLOW_MISS_MS,
@@ -47,7 +51,8 @@ import {
   gridToWorldZ,
   worldToGridCol,
   worldToGridRow,
-  gridIndex
+  gridIndex,
+  isHardWallCell
 } from './stages.js?v=1';
 
 import {
@@ -61,6 +66,7 @@ import {
   isDebugGodModeActive,
   reportFinalScoreOnce,
   resetInputFields,
+  markCurrentStageSecretClaimed,
   addScore,
   enqueueFloatText,
   resetPlayerTemporaryPowers,
@@ -72,6 +78,8 @@ import {
   world3D,
   acquireBombMesh,
   dropDefeatedPlayerItems,
+  spawnSecretBonusVisual,
+  removeSecretBonusVisual,
   removeEntityMesh,
   spawnParticles
 } from './world.js?v=1';
@@ -206,7 +214,7 @@ function placeBombForActor(actor, isLocalActor) {
   if (activeCount >= actor.maxBombs) return false;
 
   const cols = stageRuntime.cols || 11;
-  const rows = stageRuntime.rows || (gameState.mode === 'multi' ? 19 : 25);
+  const rows = stageRuntime.rows || (gameState.mode === 'multi' ? 19 : 35);
   const col = worldToGridCol(actor.x, cols);
   const row = worldToGridRow(actor.z, rows);
 
@@ -456,6 +464,187 @@ function checkActorItemPickups(actor, isLocalActor) {
 }
 
 /* ============================================================================
+ * 3.5 初代オマージュ：ソロ通常面限定シークレットボーナス出現・条件追跡・取得処理
+ * ========================================================================== */
+
+/**
+ * ソロ通常面で条件達成したシークレットボーナスを、自機から距離2〜8マス（画面可視帯優先）の安全な空きマスへ出現させる
+ * ※entity.js（RETRO PAD / DEV STAR / MASTER CROWN）からも循環参照ゼロで共用する単一出現窓口
+ * @param {string|null} [expectedType=null] 指定時は stageRuntime.secret.type と一致する場合のみ出現
+ * @returns {boolean} 出現に成功した場合 true
+ */
+export function trySpawnStageSecret(expectedType = null) {
+  if (gameState.phase !== 'playing' || gameState.mode !== 'solo' || gameState.isBonusStage) return false;
+
+  const sec = stageRuntime.secret;
+  if (!sec || !sec.type || sec.claimed || sec.spawned || sec.collected) return false;
+  if (expectedType && sec.type !== expectedType) return false;
+
+  const meta = SECRET_META[sec.type];
+  if (!meta) return false;
+
+  const cols = stageRuntime.cols || 11;
+  const rows = stageRuntime.rows || 35;
+  const pCol = clamp(Math.floor(safeFinite(player.col, 1)), 1, cols - 2);
+  const pRow = clamp(Math.floor(safeFinite(player.row, rows - 2)), 1, rows - 2);
+  const door = stageRuntime.door;
+
+  // 既存アイテム・生存爆弾・扉セルとの重複を回避
+  const blockedCells = new Set();
+  if (door && door.exists) {
+    blockedCells.add(gridIndex(door.col, door.row, cols));
+  }
+  for (let i = 0; i < entities.items.length; i++) {
+    const it = entities.items[i];
+    if (it && !it.collected && !it.destroyed) {
+      blockedCells.add(gridIndex(it.col, it.row, cols));
+    }
+  }
+  for (let i = 0; i < entities.bombs.length; i++) {
+    const b = entities.bombs[i];
+    if (b && b.alive) {
+      blockedCells.add(gridIndex(b.col, b.row, cols));
+    }
+  }
+
+  const nearCells = [];
+  const fallbackCells = [];
+
+  for (let r = 1; r < rows - 1; r++) {
+    for (let c = 1; c < cols - 1; c++) {
+      if (isHardWallCell(c, r, cols, rows)) continue;
+      const idx = gridIndex(c, r, cols);
+      if (stageRuntime.grid[idx] !== CELL_TYPE.EMPTY) continue;
+      if (blockedCells.has(idx)) continue;
+
+      const dist = Math.abs(c - pCol) + Math.abs(r - pRow);
+      if (dist >= 2 && dist <= 8) {
+        nearCells.push({ col: c, row: r });
+      } else if (dist >= 1) {
+        fallbackCells.push({ col: c, row: r });
+      }
+    }
+  }
+
+  const pool = nearCells.length > 0 ? nearCells : fallbackCells;
+  const picked = pool.length > 0
+    ? pool[Math.floor(Math.random() * pool.length)]
+    : { col: pCol, row: pRow };
+
+  const mesh = spawnSecretBonusVisual(sec.type, picked.col, picked.row);
+  if (!mesh) return false;
+
+  sound.playSecretSpawn();
+  enqueueFloatText(sec.x, 1.35, sec.z, 'SECRET!', 'yellow');
+  return true;
+}
+
+/**
+ * ソロ通常面におけるプレイヤー行動系シークレット条件（B MARK / GODDESS / FIZZ CAN）を追跡する
+ * @param {typeof player} lp
+ * @param {number} dt 秒
+ * @param {number} actualSpeed 現在移動速さ
+ */
+function updatePlayerSecretConditions(lp, dt, actualSpeed) {
+  if (gameState.phase !== 'playing' || gameState.mode !== 'solo' || gameState.isBonusStage) return;
+
+  const sec = stageRuntime.secret;
+  if (!sec || !sec.type || sec.claimed || sec.spawned || sec.collected) return;
+
+  let hasAliveEnemy = false;
+  for (let i = 0; i < entities.enemies.length; i++) {
+    if (entities.enemies[i] && entities.enemies[i].alive) {
+      hasAliveEnemy = true;
+      break;
+    }
+  }
+
+  // 1) B MARK（6, 12, 18...面）：敵が1体以上残っている状態で露出済みの扉の上を通過する
+  if (sec.type === SECRET_TYPES.B_MARK) {
+    const door = stageRuntime.door;
+    if (hasAliveEnemy && door.exists && door.revealed && lp.col === door.col && lp.row === door.row) {
+      trySpawnStageSecret(SECRET_TYPES.B_MARK);
+    }
+    return;
+  }
+
+  // 2) GODDESS（1, 7, 13...面）：敵を全滅させた後、盤面四隅の角マス（4箇所）のうち3箇所を踏む
+  if (sec.type === SECRET_TYPES.GODDESS) {
+    if (hasAliveEnemy) return;
+    const cols = stageRuntime.cols || 11;
+    const rows = stageRuntime.rows || 35;
+    const maxC = cols - 2;
+    const maxR = rows - 2;
+
+    if (lp.col === 1 && lp.row === 1) sec.cornersMask |= 1;
+    else if (lp.col === maxC && lp.row === 1) sec.cornersMask |= 2;
+    else if (lp.col === 1 && lp.row === maxR) sec.cornersMask |= 4;
+    else if (lp.col === maxC && lp.row === maxR) sec.cornersMask |= 8;
+
+    const m = sec.cornersMask;
+    const visitedCount = (m & 1) + ((m >> 1) & 1) + ((m >> 2) & 1) + ((m >> 3) & 1);
+    if (visitedCount >= 3) {
+      trySpawnStageSecret(SECRET_TYPES.GODDESS);
+    }
+    return;
+  }
+
+  // 3) FIZZ CAN（4, 10, 16...面）：敵を残したまま扉を通過し、その後3秒間止まらずに走り続ける
+  if (sec.type === SECRET_TYPES.FIZZ_CAN) {
+    const door = stageRuntime.door;
+    if (!sec.doorPassedWhileEnemiesAlive) {
+      if (hasAliveEnemy && door.exists && door.revealed && lp.col === door.col && lp.row === door.row) {
+        sec.doorPassedWhileEnemiesAlive = true;
+        sec.runTimerAfterDoor = 0;
+      }
+      return;
+    }
+
+    if (actualSpeed > 0.45) {
+      sec.runTimerAfterDoor += dt;
+      if (sec.runTimerAfterDoor >= 3.0) {
+        trySpawnStageSecret(SECRET_TYPES.FIZZ_CAN);
+      }
+    } else {
+      sec.runTimerAfterDoor = 0;
+    }
+  }
+}
+
+/**
+ * 出現済みシークレットボーナスの取得判定・確定登録（無限稼ぎ封鎖）・スコア加算＆豪華演出
+ * @param {typeof player} lp
+ */
+function checkSecretBonusPickup(lp) {
+  if (gameState.phase !== 'playing' || gameState.mode !== 'solo' || gameState.isBonusStage) return;
+
+  const sec = stageRuntime.secret;
+  if (!sec || !sec.type || !sec.spawned || sec.collected || sec.claimed) return;
+
+  const dx = lp.x - sec.x;
+  const dz = lp.z - sec.z;
+  const pickupRadiusSq = 0.58 * 0.58;
+  if ((dx * dx + dz * dz) > pickupRadiusSq) return;
+
+  const meta = SECRET_META[sec.type];
+  removeSecretBonusVisual();
+
+  if (!markCurrentStageSecretClaimed()) return;
+
+  const pts = meta ? meta.score : 2000;
+  const label = meta ? `${meta.shortLabel} +${pts}` : `SECRET! +${pts}`;
+
+  sound.playSecretPickup();
+  if (lp.slot === 0) {
+    triggerItemPickupReaction(true);
+  }
+  spawnParticles(sec.x, 0.52, sec.z, meta ? meta.iconHex : 0xfacc15, 18, 5.4);
+  spawnParticles(sec.x, 0.52, sec.z, meta ? meta.accentHex : 0xfef08a, 14, 5.0);
+  addScore(pts, sec.x, 1.18, sec.z, label, 'yellow', lp.slot);
+  gameState.hudDirty = true;
+}
+
+/* ============================================================================
  * 4. 被弾・ミス・ゲームオーバー確定（ソロ無傷維持 ＆ マルチ対人自己判定主義）
  * ========================================================================== */
 
@@ -532,7 +721,7 @@ export function hurtPlayer(reason = 'enemy', killerSlot = -1) {
   }
 
   // --------------------------------------------------------------------------
-  // B) Stage A ソロプレイモード（v2.0 完全無傷維持）
+  // B) Stage A ソロプレイモード（v2.0 完全無傷維持＋破裂ミス音 0.42s 非干渉遅延）
   // --------------------------------------------------------------------------
   // 初代忠実：永続3種（火力・爆弾数・スピード）維持、一時5種のみリセット
   resetPlayerTemporaryPowers(lp);
@@ -552,7 +741,7 @@ export function hurtPlayer(reason = 'enemy', killerSlot = -1) {
     reportFinalScoreOnce();
 
     sound.playMiss();
-    sound.playGameOver(0.26);
+    sound.playGameOver(0.46);
     initMissPresentation(true);
     gameState.afterglowTimer = AFTERGLOW_GAMEOVER_MS * 0.001;
   } else {
@@ -726,7 +915,7 @@ function checkExitDoorGoal() {
   if (!door.exists || !door.revealed || !door.open) return;
 
   const cols = stageRuntime.cols || 11;
-  const rows = stageRuntime.rows || 25;
+  const rows = stageRuntime.rows || 35;
   const dx = player.x - gridToWorldX(door.col, cols);
   const dz = player.z - gridToWorldZ(door.row, rows);
   if ((dx * dx + dz * dz) <= (0.42 * 0.42)) {
@@ -923,7 +1112,7 @@ function updateMultiCpuBots(dt) {
 
 /**
  * ローカル自機（およびマルチ・ホスト時の空き枠CPUボット）の移動・爆弾設置/リモコン起爆・
- * アイテム取得・扉クリアを固定サブステップで更新
+ * アイテム/シークレット取得・扉クリアを固定サブステップで更新
  * @param {number} dt 秒（固定サブステップ幅）
  */
 export function updatePlayer(dt) {
@@ -990,14 +1179,14 @@ export function updatePlayer(dt) {
     lp.vz = (lp.z - prevZ) / safeDt;
 
     const cols = stageRuntime.cols || 11;
-    const rows = stageRuntime.rows || (gameState.mode === 'multi' ? 19 : 25);
+    const rows = stageRuntime.rows || (gameState.mode === 'multi' ? 19 : 35);
     lp.col = worldToGridCol(lp.x, cols);
     lp.row = worldToGridRow(lp.z, rows);
 
     // 爆弾設置直後の脱出判定更新（0.83u 離脱で再侵入ブロック有効化）
     updateBombPassThroughMasks(lp);
 
-    // 4) 向き・歩行足音・モーション＆表情モーフ同期
+    // 4) 向き・縦横2音コツコツ歩行足音・モーション＆表情モーフ同期
     const actualSpeed = Math.hypot(lp.vx, lp.vz);
     const inputMag = Math.hypot(mx, inputZ);
     if (inputMag > 0.14) {
@@ -1014,7 +1203,8 @@ export function updatePlayer(dt) {
       stepSoundTimer -= safeDt;
       if (stepSoundTimer <= 0) {
         stepSoundTimer = lp.hasSpeedUp ? STEP_SOUND_INTERVAL_SEC * 0.82 : STEP_SOUND_INTERVAL_SEC;
-        sound.playStep();
+        const isVertical = Math.abs(lp.vz) > Math.abs(lp.vx);
+        sound.playStep(isVertical);
       }
     } else {
       stepSoundTimer = Math.min(stepSoundTimer, 0.04);
@@ -1061,8 +1251,12 @@ export function updatePlayer(dt) {
       }
     }
 
-    // 7) パワーアップアイテム取得 ＆（ソロ時のみ）開錠済み出口扉クリアチェック
+    // 7) パワーアップアイテム取得・シークレット条件追跡＆取得・（ソロ時のみ）開錠済み出口扉クリアチェック
     checkActorItemPickups(lp, true);
+    if (gameState.phase !== 'playing') return;
+
+    updatePlayerSecretConditions(lp, safeDt, actualSpeed);
+    checkSecretBonusPickup(lp);
     if (gameState.phase !== 'playing') return;
 
     checkExitDoorGoal();

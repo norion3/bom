@@ -1,11 +1,13 @@
 /**
  * constants.js
- * @version v2.2 (Robot Visibility Camera Angle 57-Deg / FOV 39 / Scale 0.245 Golden-Ratio Tuning - Phase C1)
+ * @version v2.3 (Classic 11x35 Vertical Scroll Grid & 6 Secret Bonus Constants - Phase F1)
  * @changes
- *   - ロボットの立ち姿・手足の動き・3種表情モーフの視認性を現行比 +58.6% 向上させつつ壁裏オクルージョン悪化を防ぐため、3Dカメラ定数（CAMERA_FOV: 44 → 39、CAMERA_ELEVATION_DEG: 68 → 57、CAMERA_LEAD_Z: -1.8 → -1.2）およびロボット表示スケール（ROBOT_MODEL_SCALE: 0.22 → 0.245、当たり判定 PLAYER_RADIUS=0.34 は完全無変更）を黄金比へ更新
- *   - 上記4定数以外の全定数・4色パレット・プール上限・アイテム/敵定義・安全ユーティリティは v2.1 のまま 100% 維持
+ *   - ソロ通常面の縦長迷路サイズ SOLO_GRID_ROWS を 25 → 35 へ拡張（外壁含む 11列 × 35行、内壁 9×33、通行可能 233 セル・縦断 9.4s で初代FC版と同等の探索感と 200 秒バランスを回復）
+ *   - 初代ボンバーマン名物の隠れキャラへのオマージュとして、ソロ通常面限定のシークレットボーナス6種定数 SECRET_TYPES および SECRET_META（B MARK +2,000 / GODDESS +4,000 / FIZZ CAN +6,000 / RETRO PAD +10,000 / DEV STAR +15,000 / MASTER CROWN +25,000）を追加
+ *   - 上記2点以外の全カメラ定数・4色パレット・プール上限・アイテム/敵定義・安全ユーティリティは v2.2 のまま 100% 維持
  *
  * @history
+ *   - v2.2 (Phase C1): ロボ視認性最適化のため 3D カメラ定数（CAMERA_FOV: 44 → 39、CAMERA_ELEVATION_DEG: 68 → 57、CAMERA_LEAD_Z: -1.8 → -1.2）および ROBOT_MODEL_SCALE（0.22 → 0.245）を黄金比へ更新
  *   - v2.1 (Phase V1): ROBOT_COLORS を高視認性新4色パレット（YELLOW / CYAN / PINK / LIME）へ刷新し、MAX_BLAST_POOL を 64 → 112 へ拡張
  *   - v2.0 (Phase 1): 縦型スクロールボンバーマン用コア定数（https://norion3.github.io/bom/・グリッド寸法・仰角68度カメラ・60fps描画上限・プール上限・4色パレット・初代8アイテム＆8敵・連鎖倍率・PlatformDetector / SafeStorage / 安全ユーティリティ）を実装
  *
@@ -39,11 +41,11 @@ export const CREATOR_SUB_INTERNAL_UID = '1542253108';
 /** 1マスのワールド寸法（1.0 ユニット） */
 export const TILE_SIZE = 1.0;
 
-/** ソロプレイ用 縦長迷路サイズ（外壁含む 11列 × 25行、内壁 9×23） */
+/** ソロ通常面用 縦長迷路サイズ（外壁含む 11列 × 35行、内壁 9×33・通行可能 233 セル） */
 export const GRID_COLS = 11;
-export const SOLO_GRID_ROWS = 25;
+export const SOLO_GRID_ROWS = 35;
 
-/** マルチプレイ用 盤面行数予約（Stage B 拡張用 11列 × 19行） */
+/** マルチプレイ ＆ ボーナス面用 アリーナ盤面行数（11列 × 19行） */
 export const MULTI_GRID_ROWS = 19;
 
 /** セル種別列挙（ゼロアロケーション Uint8Array 盤面表現） */
@@ -188,7 +190,7 @@ export const BOMB_MIN = 1;
 export const BOMB_MAX = 10;
 
 /* ============================================================================
- * 6. 初代ボンバーマン忠実：パワーアップパネル8種 ＆ 敵キャラクター8種定義
+ * 6. 初代ボンバーマン忠実：パワーアップパネル8種 ＆ 隠れボーナス6種 ＆ 敵キャラクター8種定義
  * ========================================================================== */
 
 export const ITEM_TYPES = Object.freeze({
@@ -291,6 +293,68 @@ export const ITEM_META = Object.freeze({
     accentHex: 0xf472b6,
     score: 1000,
     blastEnemy: 'pontan'
+  })
+});
+
+/** 初代オマージュ：ソロ通常面限定のシークレットボーナス（隠れキャラ）6種種別 */
+export const SECRET_TYPES = Object.freeze({
+  B_MARK: 'b_mark',
+  GODDESS: 'goddess',
+  FIZZ_CAN: 'fizz_can',
+  RETRO_PAD: 'retro_pad',
+  DEV_STAR: 'dev_star',
+  MASTER_CROWN: 'master_crown'
+});
+
+/** シークレットボーナス6種メタ定義（各ステージ1回限定・ランキング公平レンジ適正化） */
+export const SECRET_META = Object.freeze({
+  [SECRET_TYPES.B_MARK]: Object.freeze({
+    id: SECRET_TYPES.B_MARK,
+    name: 'B MARK',
+    shortLabel: 'SECRET B MARK!',
+    score: 2000,
+    iconHex: 0xef4444,
+    accentHex: 0xfacc15
+  }),
+  [SECRET_TYPES.GODDESS]: Object.freeze({
+    id: SECRET_TYPES.GODDESS,
+    name: 'GODDESS',
+    shortLabel: 'SECRET GODDESS!',
+    score: 4000,
+    iconHex: 0xfacc15,
+    accentHex: 0xfef08a
+  }),
+  [SECRET_TYPES.FIZZ_CAN]: Object.freeze({
+    id: SECRET_TYPES.FIZZ_CAN,
+    name: 'FIZZ CAN',
+    shortLabel: 'SECRET FIZZ CAN!',
+    score: 6000,
+    iconHex: 0x38bdf8,
+    accentHex: 0xe0f2fe
+  }),
+  [SECRET_TYPES.RETRO_PAD]: Object.freeze({
+    id: SECRET_TYPES.RETRO_PAD,
+    name: 'RETRO PAD',
+    shortLabel: 'SECRET RETRO PAD!',
+    score: 10000,
+    iconHex: 0xef4444,
+    accentHex: 0xf8fafc
+  }),
+  [SECRET_TYPES.DEV_STAR]: Object.freeze({
+    id: SECRET_TYPES.DEV_STAR,
+    name: 'DEV STAR',
+    shortLabel: 'SECRET DEV STAR!',
+    score: 15000,
+    iconHex: 0xf59e0b,
+    accentHex: 0xfde047
+  }),
+  [SECRET_TYPES.MASTER_CROWN]: Object.freeze({
+    id: SECRET_TYPES.MASTER_CROWN,
+    name: 'MASTER CROWN',
+    shortLabel: 'SECRET CROWN!',
+    score: 25000,
+    iconHex: 0xf472b6,
+    accentHex: 0xfef08a
   })
 });
 

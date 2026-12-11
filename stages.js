@@ -1,12 +1,15 @@
 /**
  * stages.js
- * @version v2.1 (Classic Bomberman Authentic Stage Themes & Deterministic Sudden-Death Pressure Spiral Helper - Phase C2)
+ * @version v2.2 (Authentic FC 50-Stage Enemy Roster, 11x35 3-Zone Spawn, 11x19 Bonus Arena, Multi 6-Enemy & Stage Secret Mapping - Phase F2)
  * @changes
- *   - 1〜10面およびマルチ基本テーマ（STAGE_THEMES[0]）を初代ボンバーマン忠実カラー（深緑床 #166e1a/#125e16・クール石柱 #9ea8b4・白灰レンガ #dedad2・暗緑背景 #09240b）へ刷新し、11〜50面およびボーナス面もハード壁（クール灰）とソフトレンガ（明るめ白灰）の4重識別を保つ初代調和トーンへ調整
- *   - マルチプレイ・サドンデス用の決定論的時計回り螺旋座標生成ヘルパー buildPressureSpiralCells(cols, rows) を追加（外周1周目から内側へ時計回り走査・既設格子柱 isHardWallCell 自動スキップ・中央 3x3 最終決戦アリーナ保護）
- *   - ヘッダーへ @history 来歴セクションを追加（上記以外の全50面アイテム＆敵編成テーブル・ボーナス面定義・決定論的盤面生成・座標変換・209bit盤面圧縮/復元は v2.0 のまま 100% 維持）
+ *   - 全50面の STAGE_ENEMY_ROSTER を初代FC版公式データへ100%忠実是正（コンドリア⇔オバピー逆転解消・Stage 14 コンドリア7＋パース1・Stage 42〜49 パース5〜6体・Stage 50 ポンタン2体＋パース5体＋コンドリア2＋オバピー1）
+ *   - ボーナス面を濃密無双用の 11x19 アリーナ（MULTI_GRID_ROWS）へ固定し、通常ソロ面（11x35）はソフトレンガ密度を 0.28〜0.44・扉上半分優先配置を row <= rows * 0.52 へ最適化
+ *   - ソロ 11x35 通常面向けに「縦3ゾーン（上・中・下段）均等分散スポーン（プレイヤーからマンハッタン距離6以上優先）」を導入し、マルチ 11x19 の敵総数を 8体 → 6体（バロム2・オニール2・ダル1・ミンボー1）へ最適化
+ *   - ステージ番号ごとのシークレットボーナス6種割当ヘルパー getStageSecretType(stageNum) および getStageDef() 内 secretType フィールドを追加
+ *   - 上記以外の決定論的PRNG・座標変換・初代テーマカラー・209bit盤面圧縮/復元・buildPressureSpiralCells() は v2.1 のまま 100% 維持
  *
  * @history
+ *   - v2.1 (Phase C2): 初代ボンバーマン忠実カラーテーマ刷新（深緑床・クール石柱・白灰レンガ）およびマルチ・サドンデス用決定論的螺旋座標配列ヘルパー buildPressureSpiralCells() を追加
  *   - v2.0 (Phase 2): 初代ボンバーマン忠実の全50面固定アイテム＆敵編成テーブル・全10箇所30秒無敵ボーナス面・Math.imul 決定論的縦型盤面生成（6マス安全保証/マルチ4隅安全保証）・グリッド⇔ワールド変換・209bit盤面圧縮/復元ヘルパーを実装
  *
  * Tier 1 基盤モジュール：全50面＋ボーナス面の静的定義・決定論的縦型盤面生成・グリッド座標ヘルパー
@@ -19,6 +22,7 @@ import {
   TILE_SIZE,
   CELL_TYPE,
   ITEM_TYPES,
+  SECRET_TYPES,
   ENEMY_TYPES,
   TOTAL_STAGES,
   BONUS_AFTER_STAGES,
@@ -121,7 +125,7 @@ export function isHardWallCell(col, row, cols = GRID_COLS, rows = SOLO_GRID_ROWS
 }
 
 /* ============================================================================
- * 3. 初代ボンバーマン忠実：全50面固定アイテム ＆ 敵編成テーブル
+ * 3. 初代ボンバーマン忠実：全50面固定アイテム ＆ 隠れボーナス6種 ＆ 公式敵編成テーブル
  * ========================================================================== */
 
 const I = ITEM_TYPES;
@@ -152,60 +156,88 @@ export const STAGE_FIXED_ITEMS = Object.freeze([
 ]);
 
 /**
- * ステージ1〜50の敵編成テーブル（初代FC版の段階的構成に忠実準拠）
+ * ステージ番号（mod 6）に対応する初代オマージュ・シークレットボーナス6種テーブル
+ * - 1, 7, 13.. (mod 6 === 1): GODDESS
+ * - 2, 8, 14.. (mod 6 === 2): DEV_STAR
+ * - 3, 9, 15.. (mod 6 === 3): RETRO_PAD
+ * - 4, 10, 16.. (mod 6 === 4): FIZZ_CAN
+ * - 5, 11, 17.. (mod 6 === 5): MASTER_CROWN
+ * - 6, 12, 18.. (mod 6 === 0): B_MARK
+ */
+const SECRET_STAGE_ROTATION = Object.freeze([
+  SECRET_TYPES.B_MARK,       // mod 6 === 0 (6, 12, 18...)
+  SECRET_TYPES.GODDESS,      // mod 6 === 1 (1, 7, 13...)
+  SECRET_TYPES.DEV_STAR,     // mod 6 === 2 (2, 8, 14...)
+  SECRET_TYPES.RETRO_PAD,    // mod 6 === 3 (3, 9, 15...)
+  SECRET_TYPES.FIZZ_CAN,     // mod 6 === 4 (4, 10, 16...)
+  SECRET_TYPES.MASTER_CROWN  // mod 6 === 5 (5, 11, 17...)
+]);
+
+/**
+ * 指定ステージ番号（1..50）に割り当てられたシークレットボーナス種別を返す
+ * @param {number} stageNum 1..50
+ * @returns {string} SECRET_TYPES のいずれか
+ */
+export function getStageSecretType(stageNum) {
+  const safeNum = clamp(Math.floor(safeFinite(stageNum, 1)), 1, TOTAL_STAGES);
+  return SECRET_STAGE_ROTATION[safeNum % 6] || SECRET_TYPES.GODDESS;
+}
+
+/**
+ * ステージ1〜50の敵編成テーブル（初代FC版公式ROMデータ100%忠実準拠）
  * 各エントリは [enemyType, count] ペア配列
  */
 const STAGE_ENEMY_ROSTER = Object.freeze([
-  [[E.BALLOM, 6]],                                                               // 1
-  [[E.BALLOM, 3], [E.ONEAL, 3]],                                                 // 2
-  [[E.BALLOM, 2], [E.ONEAL, 2], [E.DAHL, 2]],                                    // 3
-  [[E.BALLOM, 1], [E.ONEAL, 1], [E.DAHL, 2], [E.MINVO, 2]],                      // 4
-  [[E.ONEAL, 4], [E.DAHL, 3]],                                                   // 5
-  [[E.ONEAL, 2], [E.DAHL, 3], [E.MINVO, 2]],                                     // 6
-  [[E.ONEAL, 2], [E.DAHL, 3], [E.OVAPE, 2]],                                     // 7
-  [[E.ONEAL, 1], [E.DAHL, 2], [E.MINVO, 4]],                                     // 8
-  [[E.ONEAL, 1], [E.DAHL, 1], [E.MINVO, 4], [E.KONDORIA, 1]],                    // 9
-  [[E.ONEAL, 1], [E.DAHL, 1], [E.MINVO, 1], [E.KONDORIA, 1], [E.OVAPE, 3]],      // 10
-  [[E.ONEAL, 1], [E.DAHL, 2], [E.MINVO, 3], [E.KONDORIA, 1], [E.OVAPE, 1]],      // 11
-  [[E.ONEAL, 1], [E.DAHL, 1], [E.MINVO, 1], [E.KONDORIA, 1], [E.OVAPE, 4]],      // 12
-  [[E.DAHL, 3], [E.MINVO, 3], [E.KONDORIA, 3]],                                  // 13
-  [[E.OVAPE, 7], [E.PASS, 1]],                                                   // 14
-  [[E.DAHL, 1], [E.MINVO, 3], [E.KONDORIA, 3], [E.PASS, 1]],                     // 15
-  [[E.MINVO, 3], [E.KONDORIA, 4], [E.PASS, 1]],                                  // 16
-  [[E.DAHL, 5], [E.KONDORIA, 2], [E.PASS, 1]],                                   // 17
-  [[E.BALLOM, 3], [E.ONEAL, 3], [E.PASS, 2]],                                    // 18
-  [[E.BALLOM, 1], [E.ONEAL, 1], [E.DAHL, 3], [E.OVAPE, 1], [E.PASS, 2]],         // 19
-  [[E.ONEAL, 1], [E.DAHL, 1], [E.MINVO, 1], [E.KONDORIA, 2], [E.OVAPE, 1], [E.PASS, 2]], // 20
-  [[E.KONDORIA, 4], [E.OVAPE, 3], [E.PASS, 2]],                                  // 21
-  [[E.DAHL, 4], [E.MINVO, 3], [E.KONDORIA, 1], [E.PASS, 1]],                     // 22
-  [[E.DAHL, 2], [E.MINVO, 2], [E.KONDORIA, 2], [E.OVAPE, 2], [E.PASS, 1]],       // 23
-  [[E.DAHL, 1], [E.MINVO, 1], [E.KONDORIA, 4], [E.OVAPE, 2], [E.PASS, 1]],       // 24
-  [[E.ONEAL, 2], [E.DAHL, 1], [E.MINVO, 1], [E.KONDORIA, 2], [E.OVAPE, 2], [E.PASS, 1]], // 25
-  [[E.BALLOM, 1], [E.ONEAL, 1], [E.DAHL, 1], [E.MINVO, 1], [E.KONDORIA, 2], [E.OVAPE, 1], [E.PASS, 1]], // 26
-  [[E.BALLOM, 1], [E.ONEAL, 1], [E.KONDORIA, 5], [E.OVAPE, 1], [E.PASS, 1]],     // 27
-  [[E.ONEAL, 1], [E.DAHL, 3], [E.MINVO, 3], [E.KONDORIA, 1], [E.PASS, 1]],       // 28
-  [[E.KONDORIA, 2], [E.OVAPE, 5], [E.PASS, 2]],                                  // 29
-  [[E.DAHL, 3], [E.MINVO, 2], [E.KONDORIA, 2], [E.OVAPE, 1], [E.PASS, 1]],       // 30
-  [[E.ONEAL, 2], [E.DAHL, 2], [E.MINVO, 2], [E.KONDORIA, 2], [E.OVAPE, 2]],      // 31
-  [[E.ONEAL, 1], [E.DAHL, 1], [E.MINVO, 3], [E.KONDORIA, 4], [E.PASS, 1]],       // 32
-  [[E.DAHL, 2], [E.MINVO, 2], [E.KONDORIA, 3], [E.OVAPE, 1], [E.PASS, 2]],       // 33
-  [[E.DAHL, 2], [E.MINVO, 3], [E.KONDORIA, 3], [E.PASS, 2]],                     // 34
-  [[E.DAHL, 2], [E.MINVO, 1], [E.KONDORIA, 3], [E.OVAPE, 1], [E.PASS, 2]],       // 35
-  [[E.DAHL, 2], [E.MINVO, 2], [E.KONDORIA, 3], [E.PASS, 3]],                     // 36
-  [[E.DAHL, 2], [E.MINVO, 1], [E.KONDORIA, 3], [E.OVAPE, 1], [E.PASS, 3]],       // 37
-  [[E.DAHL, 2], [E.MINVO, 2], [E.KONDORIA, 3], [E.PASS, 3]],                     // 38
-  [[E.DAHL, 1], [E.MINVO, 1], [E.KONDORIA, 2], [E.OVAPE, 2], [E.PASS, 4]],       // 39
-  [[E.DAHL, 1], [E.MINVO, 2], [E.KONDORIA, 3], [E.PASS, 4]],                     // 40
-  [[E.DAHL, 1], [E.MINVO, 2], [E.KONDORIA, 3], [E.OVAPE, 1], [E.PASS, 3]],       // 41
-  [[E.MINVO, 1], [E.KONDORIA, 4], [E.OVAPE, 1], [E.PASS, 4]],                    // 42
-  [[E.MINVO, 1], [E.KONDORIA, 3], [E.OVAPE, 2], [E.PASS, 4]],                    // 43
-  [[E.MINVO, 1], [E.KONDORIA, 3], [E.OVAPE, 2], [E.PASS, 4]],                    // 44
-  [[E.KONDORIA, 4], [E.OVAPE, 2], [E.PASS, 4]],                                  // 45
-  [[E.KONDORIA, 4], [E.OVAPE, 2], [E.PASS, 4]],                                  // 46
-  [[E.KONDORIA, 4], [E.OVAPE, 2], [E.PASS, 4]],                                  // 47
-  [[E.KONDORIA, 4], [E.OVAPE, 1], [E.PASS, 4], [E.PONTAN, 1]],                   // 48
-  [[E.KONDORIA, 3], [E.OVAPE, 2], [E.PASS, 4], [E.PONTAN, 1]],                   // 49
-  [[E.KONDORIA, 1], [E.OVAPE, 2], [E.PASS, 2], [E.PONTAN, 5]]                    // 50
+  [[E.BALLOM, 6]],                                                               // 1 (6)
+  [[E.BALLOM, 3], [E.ONEAL, 3]],                                                 // 2 (6)
+  [[E.BALLOM, 2], [E.ONEAL, 2], [E.DAHL, 2]],                                    // 3 (6)
+  [[E.BALLOM, 1], [E.ONEAL, 1], [E.DAHL, 2], [E.MINVO, 2]],                      // 4 (6)
+  [[E.ONEAL, 4], [E.DAHL, 3]],                                                   // 5 (7)
+  [[E.ONEAL, 2], [E.DAHL, 3], [E.MINVO, 2]],                                     // 6 (7)
+  [[E.ONEAL, 2], [E.DAHL, 3], [E.OVAPE, 2]],                                     // 7 (7)
+  [[E.ONEAL, 1], [E.DAHL, 2], [E.MINVO, 4]],                                     // 8 (7)
+  [[E.ONEAL, 1], [E.DAHL, 1], [E.MINVO, 4], [E.OVAPE, 1]],                       // 9 (7)
+  [[E.ONEAL, 1], [E.DAHL, 1], [E.MINVO, 1], [E.KONDORIA, 1], [E.OVAPE, 3]],      // 10 (7)
+  [[E.ONEAL, 1], [E.DAHL, 2], [E.MINVO, 3], [E.KONDORIA, 1], [E.OVAPE, 1]],      // 11 (8)
+  [[E.ONEAL, 1], [E.DAHL, 1], [E.MINVO, 1], [E.KONDORIA, 1], [E.OVAPE, 4]],      // 12 (8)
+  [[E.DAHL, 3], [E.MINVO, 3], [E.OVAPE, 3]],                                     // 13 (9)
+  [[E.KONDORIA, 7], [E.PASS, 1]],                                                // 14 (8)
+  [[E.DAHL, 1], [E.MINVO, 3], [E.OVAPE, 3], [E.PASS, 1]],                        // 15 (8)
+  [[E.MINVO, 3], [E.OVAPE, 4], [E.PASS, 1]],                                     // 16 (8)
+  [[E.DAHL, 5], [E.OVAPE, 2], [E.PASS, 1]],                                      // 17 (8)
+  [[E.BALLOM, 3], [E.ONEAL, 3], [E.PASS, 2]],                                    // 18 (8)
+  [[E.BALLOM, 1], [E.ONEAL, 1], [E.DAHL, 3], [E.KONDORIA, 1], [E.PASS, 2]],      // 19 (8)
+  [[E.ONEAL, 1], [E.DAHL, 1], [E.MINVO, 1], [E.KONDORIA, 1], [E.OVAPE, 2], [E.PASS, 2]], // 20 (8)
+  [[E.KONDORIA, 3], [E.OVAPE, 4], [E.PASS, 2]],                                  // 21 (9)
+  [[E.DAHL, 4], [E.MINVO, 3], [E.OVAPE, 1], [E.PASS, 1]],                        // 22 (9)
+  [[E.DAHL, 2], [E.MINVO, 2], [E.KONDORIA, 2], [E.OVAPE, 2], [E.PASS, 1]],       // 23 (9)
+  [[E.DAHL, 1], [E.MINVO, 1], [E.KONDORIA, 2], [E.OVAPE, 4], [E.PASS, 1]],       // 24 (9)
+  [[E.ONEAL, 2], [E.DAHL, 1], [E.MINVO, 1], [E.KONDORIA, 2], [E.OVAPE, 2], [E.PASS, 1]], // 25 (9)
+  [[E.BALLOM, 1], [E.ONEAL, 1], [E.DAHL, 1], [E.MINVO, 1], [E.KONDORIA, 1], [E.OVAPE, 2], [E.PASS, 1]], // 26 (8)
+  [[E.BALLOM, 1], [E.ONEAL, 1], [E.KONDORIA, 1], [E.OVAPE, 5], [E.PASS, 1]],     // 27 (9)
+  [[E.ONEAL, 1], [E.DAHL, 3], [E.MINVO, 3], [E.OVAPE, 1], [E.PASS, 1]],          // 28 (9)
+  [[E.KONDORIA, 5], [E.OVAPE, 2], [E.PASS, 2]],                                  // 29 (9)
+  [[E.DAHL, 3], [E.MINVO, 2], [E.KONDORIA, 2], [E.OVAPE, 1], [E.PASS, 1]],       // 30 (9)
+  [[E.ONEAL, 2], [E.DAHL, 2], [E.MINVO, 2], [E.KONDORIA, 2], [E.OVAPE, 2]],      // 31 (10)
+  [[E.ONEAL, 1], [E.DAHL, 1], [E.MINVO, 3], [E.OVAPE, 4], [E.PASS, 1]],          // 32 (10)
+  [[E.DAHL, 2], [E.MINVO, 2], [E.KONDORIA, 1], [E.OVAPE, 3], [E.PASS, 2]],       // 33 (10)
+  [[E.DAHL, 2], [E.MINVO, 3], [E.OVAPE, 3], [E.PASS, 2]],                        // 34 (10)
+  [[E.DAHL, 2], [E.MINVO, 1], [E.KONDORIA, 1], [E.OVAPE, 3], [E.PASS, 2]],       // 35 (9)
+  [[E.DAHL, 2], [E.MINVO, 2], [E.OVAPE, 3], [E.PASS, 3]],                        // 36 (10)
+  [[E.DAHL, 2], [E.MINVO, 1], [E.KONDORIA, 1], [E.OVAPE, 3], [E.PASS, 3]],       // 37 (10)
+  [[E.DAHL, 2], [E.MINVO, 2], [E.OVAPE, 3], [E.PASS, 3]],                        // 38 (10)
+  [[E.DAHL, 1], [E.MINVO, 1], [E.KONDORIA, 2], [E.OVAPE, 2], [E.PASS, 4]],       // 39 (10)
+  [[E.DAHL, 1], [E.MINVO, 2], [E.OVAPE, 3], [E.PASS, 4]],                        // 40 (10)
+  [[E.DAHL, 1], [E.MINVO, 1], [E.KONDORIA, 1], [E.OVAPE, 3], [E.PASS, 4]],       // 41 (10)
+  [[E.MINVO, 1], [E.KONDORIA, 1], [E.OVAPE, 3], [E.PASS, 5]],                    // 42 (10)
+  [[E.MINVO, 1], [E.KONDORIA, 1], [E.OVAPE, 2], [E.PASS, 6]],                    // 43 (10)
+  [[E.MINVO, 1], [E.KONDORIA, 1], [E.OVAPE, 2], [E.PASS, 6]],                    // 44 (10)
+  [[E.KONDORIA, 2], [E.OVAPE, 2], [E.PASS, 6]],                                  // 45 (10)
+  [[E.KONDORIA, 2], [E.OVAPE, 2], [E.PASS, 6]],                                  // 46 (10)
+  [[E.KONDORIA, 2], [E.OVAPE, 2], [E.PASS, 6]],                                  // 47 (10)
+  [[E.KONDORIA, 1], [E.OVAPE, 2], [E.PASS, 6], [E.PONTAN, 1]],                   // 48 (10)
+  [[E.KONDORIA, 2], [E.OVAPE, 1], [E.PASS, 6], [E.PONTAN, 1]],                   // 49 (10)
+  [[E.KONDORIA, 2], [E.OVAPE, 1], [E.PASS, 5], [E.PONTAN, 2]]                    // 50 (10)
 ]);
 
 /** 10面ごとのテーマ背景＆床色パレット（初代ボンバーマン忠実の深色フロア×無彩色ブロック彩度分離） */
@@ -269,7 +301,8 @@ export function getStageDef(stageNum) {
   const safeNum = clamp(Math.floor(safeFinite(stageNum, 1)), 1, TOTAL_STAGES);
   const idx = safeNum - 1;
   const themeIdx = clamp(Math.floor(idx / 10), 0, STAGE_THEMES.length - 1);
-  const brickDensity = clamp(0.38 + (idx / Math.max(1, TOTAL_STAGES - 1)) * 0.18, 0.36, 0.58);
+  // 11x35 縦長迷路（233通路セル）向け最適ソフトレンガ密度：1面 0.28（約64個）→ 50面 0.44（約100個）
+  const brickDensity = clamp(0.28 + (idx / Math.max(1, TOTAL_STAGES - 1)) * 0.16, 0.28, 0.44);
 
   return Object.freeze({
     stageNum: safeNum,
@@ -277,6 +310,7 @@ export function getStageDef(stageNum) {
     code: `ST ${String(safeNum).padStart(2, '0')}`,
     title: `STAGE ${safeNum}`,
     itemType: STAGE_FIXED_ITEMS[idx] || I.FIRE,
+    secretType: getStageSecretType(safeNum),
     enemies: STAGE_ENEMY_ROSTER[idx] || STAGE_ENEMY_ROSTER[0],
     brickDensity,
     timeLimitSec: STAGE_TIME_LIMIT_SEC,
@@ -298,6 +332,7 @@ export function getBonusStageDef(afterStageNum) {
     code: `BONUS ${String(found.afterStage).padStart(2, '0')}`,
     title: found.title,
     itemType: null,
+    secretType: null,
     bonusEnemyType: found.enemyType,
     bonusMaxAlive: found.maxAlive,
     enemies: Object.freeze([Object.freeze([found.enemyType, found.maxAlive])]),
@@ -394,7 +429,8 @@ export function generateStageLayout(options = {}) {
   const seed = Math.floor(safeFinite(options.worldSeed, 12345678)) >>> 0;
 
   const cols = GRID_COLS;
-  const rows = mode === 'multi' ? MULTI_GRID_ROWS : SOLO_GRID_ROWS;
+  // マルチ対戦および30秒ボーナス面は濃密アリーナ 11x19 固定、通常ソロ面は初代同等面積の 11x35 縦長迷路
+  const rows = (mode === 'multi' || isBonus) ? MULTI_GRID_ROWS : SOLO_GRID_ROWS;
   const stageDef = isBonus ? getBonusStageDef(stageNum) : getStageDef(stageNum);
 
   const rand = createDeterministicPRNG(seed, stageNum + (isBonus ? 100 : 0), loopNum + (mode === 'multi' ? 50 : 0));
@@ -469,8 +505,8 @@ export function generateStageLayout(options = {}) {
 
   if (!isBonus && placedBricks.length >= 2) {
     if (mode === 'solo') {
-      // ソロ：縦スクロールの上へ進むワクワク感を出すため、扉は上半分（row <= rows * 0.55）から優先選出
-      const upperCutoff = Math.floor(rows * 0.55);
+      // ソロ：11x35 縦スクロール探索のワクワク感を最大化するため、扉は上半分（row <= rows * 0.52）から優先選出
+      const upperCutoff = Math.floor(rows * 0.52);
       const upperBricks = placedBricks.filter((b) => b.row <= upperCutoff);
       const doorPool = upperBricks.length > 0 ? upperBricks : placedBricks;
       const doorCell = doorPool[Math.floor(rand() * doorPool.length)];
@@ -483,7 +519,7 @@ export function generateStageLayout(options = {}) {
         hiddenItems.push({ col: itemCell.col, row: itemCell.row, type: stageDef.itemType });
       }
     } else {
-      // マルチ（Stage B 予約）：扉なし、火力/爆弾/スピード/リモコン等を均等バランスで10個隠す
+      // マルチ（Stage B）：扉なし、火力/爆弾/スピード/リモコン等を均等バランスで10個隠す
       const multiItemBag = [
         I.FIRE, I.FIRE, I.FIRE,
         I.BOMB, I.BOMB, I.BOMB,
@@ -503,10 +539,10 @@ export function generateStageLayout(options = {}) {
     }
   }
 
-  // 5) 敵キャラクター初期スポーン配置（全プレイヤースポーンから十分離れた空きマスを選出）
+  // 5) 敵キャラクター初期スポーン配置（マルチ6体最適化・ソロ 11x35 縦3ゾーン均等分散＆距離6以上優先）
   const enemySpawns = [];
   const roster = mode === 'multi'
-    ? [[E.BALLOM, 3], [E.ONEAL, 2], [E.DAHL, 2], [E.MINVO, 1]]
+    ? [[E.BALLOM, 2], [E.ONEAL, 2], [E.DAHL, 1], [E.MINVO, 1]]
     : stageDef.enemies;
 
   const flatEnemyTypes = [];
@@ -529,9 +565,30 @@ export function generateStageLayout(options = {}) {
   shuffleWithPRNG(emptyCells, rand);
   const usedCellIdx = new Set();
 
-  // 距離閾値を段階緩和（5 → 4 → 3 → 2）して必ず全敵を安全配置
-  const pickSpawnCell = () => {
-    const thresholds = [5, 4, 3, 2];
+  const useThreeZones = (mode === 'solo' && !isBonus && rows >= 30);
+  const zoneCut1 = Math.floor(rows / 3);
+  const zoneCut2 = Math.floor((rows * 2) / 3);
+  const getRowZone = (r) => (r <= zoneCut1 ? 0 : (r <= zoneCut2 ? 1 : 2));
+
+  // 縦3ゾーン優先＋距離閾値段階緩和（ソロ 11x35: 6→5→4→3→2 / マルチ＆ボーナス: 5→4→3→2）
+  const pickSpawnCell = (preferredZone) => {
+    const thresholds = useThreeZones ? [6, 5, 4, 3, 2] : [5, 4, 3, 2];
+
+    if (useThreeZones && preferredZone >= 0) {
+      for (let t = 0; t < thresholds.length; t++) {
+        const minD = thresholds[t];
+        for (let i = 0; i < emptyCells.length; i++) {
+          const cell = emptyCells[i];
+          if (usedCellIdx.has(cell.idx)) continue;
+          if (getRowZone(cell.row) !== preferredZone) continue;
+          if (distToNearestPlayer(cell.col, cell.row) >= minD) {
+            usedCellIdx.add(cell.idx);
+            return cell;
+          }
+        }
+      }
+    }
+
     for (let t = 0; t < thresholds.length; t++) {
       const minD = thresholds[t];
       for (let i = 0; i < emptyCells.length; i++) {
@@ -543,6 +600,7 @@ export function generateStageLayout(options = {}) {
         }
       }
     }
+
     // 極端な高密度時は未使用空きマスから選定
     for (let i = 0; i < emptyCells.length; i++) {
       const cell = emptyCells[i];
@@ -555,7 +613,8 @@ export function generateStageLayout(options = {}) {
   };
 
   for (let i = 0; i < flatEnemyTypes.length; i++) {
-    const cell = pickSpawnCell();
+    const preferredZone = useThreeZones ? (i % 3) : -1;
+    const cell = pickSpawnCell(preferredZone);
     enemySpawns.push({
       type: flatEnemyTypes[i],
       col: cell.col,
@@ -583,7 +642,7 @@ export function generateStageLayout(options = {}) {
 
 /**
  * 盤面上の非ハードウォール全マスのソフトブロック存在状態を 32bit 整数配列へ圧縮
- * （11x19 盤面で最大 121bit = Uint32×4、11x25 盤面で最大 163bit = Uint32×6）
+ * （11x19 盤面で最大 121bit = Uint32×4、11x35 盤面で最大 233bit = Uint32×8）
  * @param {Uint8Array} grid
  * @param {number} cols
  * @param {number} rows

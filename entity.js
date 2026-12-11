@@ -1,12 +1,14 @@
 /**
  * entity.js
- * @version v2.4 (Enemy Spin-Out Death Visual Hook & Multi-Player Sudden-Death Pressure Block System - Phase C6)
+ * @version v2.5 (Solo Secret Bonus Triggers: RETRO PAD / DEV STAR / MASTER CROWN Integration - Phase F8)
  * @changes
- *   - updateBlasts() 内の敵撃破時 3D メッシュ処理を removeEntityMesh() から world.js (v2.3) の startEnemyDeathAnimation(en.mesh) へ接続し、論理上の即時撃破・得点・扉開錠タイミングを一切遅らせずにスーパーボンバーマン風の敵やられスピン吹っ飛び演出（0.30s）を適用
- *   - マルチプレイ専用（gameState.mode === 'multi'）の残り 45 秒以下サドンデス・プレッシャーブロック進行 updateMultiSuddenDeath() を実装（stages.js の buildPressureSpiralCells() に基づく 0.85 秒間隔落下・0.65 秒前の床面赤警告枠予告・timeRemainingSec 基準の決定論的追いつき整合［Late Join / ホスト移譲 / WebGL復帰対応・追加通信量 0 バイト］・対象セル上のレンガ/爆弾/アイテム/敵/自機/CPU 圧壊処理・着地音＆微シェイク）
- *   - 上記2点の統合以外の初代ギザギザ十字爆風アニメーション・0.05sドミノ誘爆・ソロ50面＆ボーナス面進行・敵8種AI・マルチ180秒決着判定・デバッグヘルパー3種は v2.3 のまま 100% 維持
+ *   - constants.js (v2.3) から SECRET_TYPES、player_ctrl.js (v2.3) から trySpawnStageSecret をインポート追加（既存片方向依存のため循環参照ゼロ）
+ *   - detonateBomb() へソロ通常面限定シークレット条件トラッキング＆出現トリガーを統合（RETRO PAD: ドミノ誘爆6回 OR 累計爆弾炸裂18発 / MASTER CROWN: 全ソフトレンガ100%破壊 / DEV STAR 用 bricksBrokenCount 集計）
+ *   - updateBlasts() の敵撃破時へ DEV STAR 条件トリガー（ソフトレンガ無破壊のまま3体撃破）を統合
+ *   - 上記シークレット条件トリガー結線以外の爆弾起爆・0.05sドミノ誘爆・初代ギザギザ十字爆風アニメ・敵やられ2拍子演出接続・敵8種AI・時間＆扉進行・マルチ180秒決着＆サドンデス・デバッグヘルパー3種は v2.4 のまま 100% 維持
  *
  * @history
+ *   - v2.4 (Phase C6): 敵撃破時の3Dメッシュ処理を startEnemyDeathAnimation(en.mesh) へ接続し、マルチ残り45秒以下のサドンデス・プレッシャーブロック進行（0.85s間隔・0.65s赤警告予告・決定論的追いつき整合・圧壊処理）を統合
  *   - v2.3 (Phase V6): animateBlastMesh() を初代ボンバーマン実機リズム（4段階キレ＋約26Hz det=+1 ギザギザ交互位相反転フリッカー＋長さ固定1本線細絞り収束）へ刷新
  *   - v2.2 (Phase U4): 3種3層十字爆風バリアント連動（acquireBlastMesh へ dirIdx / isEnd 渡し）・3フェーズ熱波＆中心衝撃リングアニメ刷新・ヒント系フローティング文字3種（EXIT FOUND! / EXIT OPEN! / TIME UP! PONTAN x10!）撤去を実装
  *   - v2.1 (Phase 30): Stage B マルチプレイ ホスト権威／ゲスト描画分岐・対人自己判定主義（hurtPlayerSlot / killerSlot 伝播）・マルチ敵最寄り追跡・180秒サバイバル/スコア1〜4位決着判定を実装
@@ -31,6 +33,7 @@ import {
   DOOR_BLAST_SPAWN_COUNT,
   DOOR_BONUS_ENEMY_SCORE_CAP,
   ITEM_META,
+  SECRET_TYPES,
   ENEMY_TYPES,
   ENEMY_META,
   ENEMY_BASE_FLOAT_Y,
@@ -94,6 +97,7 @@ import {
 
 import {
   getLocalPlayer,
+  trySpawnStageSecret,
   hurtPlayer,
   hurtPlayerSlot,
   triggerBonusStageClear
@@ -687,7 +691,7 @@ function spawnTrapEnemiesAround(enemyType, centerCol, centerRow, count = DOOR_BL
  * ========================================================================== */
 
 /**
- * 1個の爆弾を起爆し、4方向十字爆風生成・レンガ破壊・アイテム/扉露出・0.05s誘爆予約を実行
+ * 1個の爆弾を起爆し、4方向十字爆風生成・レンガ破壊・アイテム/扉露出・0.05s誘爆予約・ソロシークレット条件判定を実行
  * ※マルチモードではホスト権威のみが実行し、NetworkManager.sendDetonate() で全ゲストへ即時通知
  * @param {object} bomb
  * @param {boolean} isMulti
@@ -719,6 +723,22 @@ function detonateBomb(bomb, isMulti) {
   // 中心スパークパーティクル
   spawnParticles(bomb.x, 0.45, bomb.z, 0xfbbf24, 14, 5.8);
   spawnParticles(bomb.x, 0.45, bomb.z, 0xf97316, 10, 5.2);
+
+  // ソロ通常面限定シークレット（RETRO PAD）：爆弾炸裂回数＆ドミノ誘爆回数の集計
+  const sec = stageRuntime.secret;
+  const trackSoloSecret = !isMulti && !gameState.isBonusStage && sec && sec.type && !sec.claimed && !sec.spawned && !sec.collected;
+  if (trackSoloSecret) {
+    sec.totalDetonateCount += 1;
+    if (chainDepth >= 1) {
+      sec.chainDetonateCount += 1;
+    }
+    if (
+      sec.type === SECRET_TYPES.RETRO_PAD &&
+      (sec.chainDetonateCount >= 6 || sec.totalDetonateCount >= 18)
+    ) {
+      trySpawnStageSecret(SECRET_TYPES.RETRO_PAD);
+    }
+  }
 
   // 4方向十字爆風レイキャスト（ゼロアロケーション）
   const ray = computeCrossBlastCells(bomb.col, bomb.row, bomb.fireRange);
@@ -758,6 +778,20 @@ function detonateBomb(bomb, isMulti) {
         stageRuntime.softBrickCount = Math.max(0, stageRuntime.softBrickCount - 1);
         destroySoftBrickVisual(c, r);
         sound.playBrickBreak(`brick_${c}_${r}`);
+
+        // ソロ通常面限定シークレット（DEV STAR 無破壊判定＆MASTER CROWN 全破壊トリガー）
+        if (!isMulti && !gameState.isBonusStage && sec) {
+          sec.bricksBrokenCount += 1;
+          if (
+            sec.type === SECRET_TYPES.MASTER_CROWN &&
+            !sec.claimed &&
+            !sec.spawned &&
+            !sec.collected &&
+            stageRuntime.softBrickCount === 0
+          ) {
+            trySpawnStageSecret(SECRET_TYPES.MASTER_CROWN);
+          }
+        }
 
         // 隠しアイテムが埋まっていれば露出（同連鎖0.05s誘爆から守る保護タイマー付与）
         for (let k = 0; k < entities.items.length; k++) {
@@ -995,7 +1029,7 @@ function animateBlastMesh(bl, simTimeSec) {
 }
 
 /**
- * 継続中の全十字爆風を更新（敵撃破＆連鎖倍率＆スピン吹っ飛び演出・対人自己判定主義プレイヤー被弾・初代実機4段階キレ＆26Hz反転アニメ＆プール返却）
+ * 継続中の全十字爆風を更新（敵撃破＆連鎖倍率＆2拍子演出・DEV STAR 判定・対人自己判定主義プレイヤー被弾・初代実機4段階キレ＆26Hz反転アニメ＆プール返却）
  * @param {number} dt 秒
  * @param {boolean} isMulti
  * @param {boolean} isMultiGuest
@@ -1061,6 +1095,24 @@ function updateBlasts(dt, isMulti, isMultiGuest) {
             }
             const res = awardChainKillScore(bl.chainId, baseScore, ex, 0.95, ez, bl.ownerSlot);
             sound.playEnemyKill(res.killIndex);
+          }
+
+          // ソロ通常面限定シークレット（DEV STAR）：ソフトレンガ無破壊のまま敵3体撃破で出現
+          const sec = stageRuntime.secret;
+          if (
+            !isMulti &&
+            !gameState.isBonusStage &&
+            sec &&
+            sec.type === SECRET_TYPES.DEV_STAR &&
+            !sec.claimed &&
+            !sec.spawned &&
+            !sec.collected &&
+            sec.bricksBrokenCount === 0
+          ) {
+            sec.killsWithoutBrickBreak += 1;
+            if (sec.killsWithoutBrickBreak >= 3) {
+              trySpawnStageSecret(SECRET_TYPES.DEV_STAR);
+            }
           }
         }
       }

@@ -1,15 +1,13 @@
 /**
  * materials.js
- * @version v2.3 (Classic Bomberman Procedural Textures, 16x16 Pixel Item Panels, 1-Mesh Soft Brick, Wooden Door, Pressure Block & Aura Height Tuning - Phase C3)
+ * @version v2.4 (Classic Homage 16x16 Pixel Secret Bonus 6-Type Panel Factory - Phase F5)
  * @changes
- *   - 共有プロシージャル CanvasTexture キャッシュ（getSharedTexture / sharedTexturesSet・Three.js r160 SRGBColorSpace 厳守・WebGLコンテキスト復帰用 markSharedTexturesForRestore()）を導入（計13枚・約208KB）
- *   - 初代ボンバーマン忠実のハードブロック用立体ベベルマテリアル getHardWallMaterial(wallHex)、初代3段白灰ソフトレンガ（高さ 0.60u・4→1メッシュ化）＆ひび割れ崩壊マテリアル（getSoftBrickMaterial / getSoftBrickCrackedMaterial）、および初代木製縦格子ドア（createDoorMesh / applyDoorVisualState）を実装
- *   - createItemMesh() を添付画像忠実の 16x16 ドット絵8種パワーアップパネル（NearestFilter 鮮明描画・黄色地＆濃黒ドット絵・永続金枠/一時シアン発光枠・軽量2メッシュ構成）へ刷新
- *   - マルチ・サドンデス用の赤警告枠メッシュ createPressureWarningMesh() および落下ハードブロックメッシュ createPressureBlockMesh(wallHex)（高さ 0.68u）を追加
- *   - createPlayerAuraMesh() の中心高さを新ロボスケール（0.245）に合わせて y = 0.48 → 0.52 へ微調整
- *   - 上記以外の初代ギザギザ十字爆風・爆弾・ターゲットリング・かわいい敵8種・新4色ロボ着色・AnimController は v2.2 のまま 100% 維持
+ *   - constants.js (v2.3) から SECRET_TYPES / SECRET_META をインポート追加
+ *   - 初代ボンバーマン名物の隠れキャラ6種（B MARK / GODDESS / FIZZ CAN / RETRO PAD / DEV STAR / MASTER CROWN）へのオマージュとして、白パール地＋カラフルな 16x16 ドット絵テクスチャ（CLASSIC_SECRET_SPRITES_16 / getSecretBonusPanelTexture：SRGBColorSpace・NearestFilter・sharedTexturesSet 保護）および発光リム付き2メッシュ軽量パネル生成関数 createSecretBonusMesh(secretType) を追加
+ *   - 上記以外の全キャッシュ・初代ベベルハードブロック・1メッシュ3段ソフトレンガ・木製縦格子ドア・プレッシャーブロック・通常16x16アイテム8種・初代ギザギザ十字爆風・爆弾・ターゲットリング・かわいい敵8種・新4色ロボ着色・オーラ・AnimController は v2.3 のまま 100% 維持
  *
  * @history
+ *   - v2.3 (Phase C3): 共有プロシージャル CanvasTexture キャッシュ（SRGBColorSpace・markSharedTexturesForRestore）・初代ベベルハード壁・1メッシュ3段白灰レンガ（高さ 0.60u）＆ひび割れ崩壊マテリアル・初代木製縦格子ドア・添付画像忠実16x16ドット絵8種パネル・プレッシャーブロック赤警告枠＆落下ブロック（高さ 0.68u）・オーラ中心高さ 0.52 調整を実装
  *   - v2.2 (Phase V3): 初代ボンバーマン忠実 3D ギザギザ十字火炎（ExtrudeGeometry・上下対称不透明3層・全バリアント3メッシュ・det=+1 反転対応）・向き別微小Yオフセット・新4色ロボ emissiveIntensity 0.20 均一化を実装
  *   - v2.1 (Phase U2): ボンバーマン風3種切替式丸み3層十字爆風（中心ハブ＋衝撃リング／中間連続丸みビーム／先端丸み穂先チップ）および configureBlastMeshVariant() を実装
  *   - v2.0 (Phase 6): Three.js 単一エントリ・共有キャッシュ・disposeHierarchy・無改造 robo_model.glb 4色化＆3モーフ AnimController・かわいい敵8種・2層台座アイテム8種・爆弾/爆風/レンガ/扉工場を実装
@@ -25,6 +23,8 @@ import {
   ENEMY_META,
   ITEM_TYPES,
   ITEM_META,
+  SECRET_TYPES,
+  SECRET_META,
   TILE_SIZE,
   clamp,
   safeFinite
@@ -200,7 +200,7 @@ export function disposeHierarchy(root) {
 }
 
 /* ============================================================================
- * 1.5 プロシージャル CanvasTexture 描画ヘルパー（初代忠実ブロック・扉・警告枠・8種ドット絵）
+ * 1.5 プロシージャル CanvasTexture 描画ヘルパー（初代忠実ブロック・扉・警告枠・8種＆隠れ6種ドット絵）
  * ========================================================================== */
 
 /**
@@ -632,6 +632,171 @@ function getClassicItemPanelTexture(itemType) {
         const line = rows[y];
         for (let x = 0; x < 16; x++) {
           ctx.fillStyle = palette[line[x]] || '#eab308';
+          ctx.fillRect(x, y, 1, 1);
+        }
+      }
+    }, true)
+  );
+}
+
+/**
+ * 初代オマージュ：ソロ通常面限定シークレットボーナス 16x16 カラフルドット絵（全6種）
+ * 通常パワーアップ（黄色地）と0.1秒で差別化できる「純白パール地＋カラフルドット絵」
+ * 文字凡例：
+ *   '.' = 純白パール地 (#f8fafc)   'W' = 白ハイライト (#ffffff)
+ *   'L' = パールベベル影 (#cbd5e1) '#' = 濃黒輪郭 (#0f172a)
+ *   'R' = 赤 (#ef4444)             'G' = 黄金 (#facc15)
+ *   'O' = オレンジ (#f97316)       'C' = 水色 (#38bdf8)
+ *   'B' = 青 (#2563eb)             'P' = ピンク (#f472b6)
+ *   'E' = エメラルド (#10b981)     'D' = 濃茶 (#92400e)
+ *   'K' = 淡金/肌 (#fde68a)
+ */
+const CLASSIC_SECRET_SPRITES_16 = Object.freeze({
+  // 1) B MARK：赤×金のBパネル
+  [SECRET_TYPES.B_MARK]: Object.freeze([
+    '################',
+    '#WWWWWWWWWWWWWL#',
+    '#W............L#',
+    '#W..########..L#',
+    '#W..#RRRRRR#..L#',
+    '#W..#RRGGRRR#.L#',
+    '#W..#RR#..RR#.L#',
+    '#W..#RRRRRR#..L#',
+    '#W..#RRRRRR#..L#',
+    '#W..#RR#..RR#.L#',
+    '#W..#RRGGRRR#.L#',
+    '#W..#RRRRRR#..L#',
+    '#W..########..L#',
+    '#W............L#',
+    '#LLLLLLLLLLLLLL#',
+    '################'
+  ]),
+  // 2) GODDESS：黄金の女神像
+  [SECRET_TYPES.GODDESS]: Object.freeze([
+    '################',
+    '#WWWWWWWWWWWWWL#',
+    '#W.....##.....L#',
+    '#W....#GG#....L#',
+    '#W...#GKKG#...L#',
+    '#W....#KK#....L#',
+    '#W...##GG##...L#',
+    '#W..#G#GG#G#..L#',
+    '#W..#.#GG#.#..L#',
+    '#W....#GG#....L#',
+    '#W...#GGGG#...L#',
+    '#W..#GGOOGG#..L#',
+    '#W..########..L#',
+    '#W............L#',
+    '#LLLLLLLLLLLLLL#',
+    '################'
+  ]),
+  // 3) FIZZ CAN：水色ソーダ缶
+  [SECRET_TYPES.FIZZ_CAN]: Object.freeze([
+    '################',
+    '#WWWWWWWWWWWWWL#',
+    '#W....####....L#',
+    '#W...#LLLL#...L#',
+    '#W...#CCCC#...L#',
+    '#W...#CWCC#...L#',
+    '#W...#WWWW#...L#',
+    '#W...#WBBW#...L#',
+    '#W...#WWWW#...L#',
+    '#W...#CWCC#...L#',
+    '#W...#CCBC#...L#',
+    '#W...#CCCC#...L#',
+    '#W....####....L#',
+    '#W............L#',
+    '#LLLLLLLLLLLLLL#',
+    '################'
+  ]),
+  // 4) RETRO PAD：赤×金の8bitコントローラ
+  [SECRET_TYPES.RETRO_PAD]: Object.freeze([
+    '################',
+    '#WWWWWWWWWWWWWL#',
+    '#W............L#',
+    '#W............L#',
+    '#W############L#',
+    '#W#RRRRRRRRRR#L#',
+    '#W#G#GGGGGGGG#L#',
+    '#W####G##GRGR#L#',
+    '#W#G#GGGGGRGR#L#',
+    '#W#GGGGGGGGGG#L#',
+    '#W#RRRRRRRRRR#L#',
+    '#W############L#',
+    '#W............L#',
+    '#W............L#',
+    '#LLLLLLLLLLLLLL#',
+    '################'
+  ]),
+  // 5) DEV STAR：サングラス開発者バッジ
+  [SECRET_TYPES.DEV_STAR]: Object.freeze([
+    '################',
+    '#WWWWWWWWWWWWWL#',
+    '#W..G......G..L#',
+    '#W....####....L#',
+    '#W...#DDDD#...L#',
+    '#W..#KKKKKK#..L#',
+    '#W..########..L#',
+    '#W..###KK###..L#',
+    '#W..#KKKKKK#..L#',
+    '#W..#K####K#..L#',
+    '#W...#KKKK#...L#',
+    '#W..##OOOO##..L#',
+    '#W..#OOOOOO#..L#',
+    '#W..G......G..L#',
+    '#LLLLLLLLLLLLLL#',
+    '################'
+  ]),
+  // 6) MASTER CROWN：虹色宝石の黄金王冠
+  [SECRET_TYPES.MASTER_CROWN]: Object.freeze([
+    '################',
+    '#WWWWWWWWWWWWWL#',
+    '#W............L#',
+    '#W.....##.....L#',
+    '#W..#.#GG#.#..L#',
+    '#W.##.#GG#.##.L#',
+    '#W.#G##GG##G#.L#',
+    '#W.#GGGGGGGG#.L#',
+    '#W.#GRGCEGPG#.L#',
+    '#W.#GGGGGGGG#.L#',
+    '#W.#OOOOOOOO#.L#',
+    '#W.##########.L#',
+    '#W..P..GG..C..L#',
+    '#W............L#',
+    '#LLLLLLLLLLLLLL#',
+    '################'
+  ])
+});
+
+/**
+ * 指定シークレットボーナス種別の白パール地16x16カラフルドット絵テクスチャを取得（SRGBColorSpace / NearestFilter）
+ * @param {string} secretType
+ * @returns {THREE.CanvasTexture}
+ */
+function getSecretBonusPanelTexture(secretType) {
+  const safeType = CLASSIC_SECRET_SPRITES_16[secretType] ? secretType : SECRET_TYPES.B_MARK;
+  return getSharedTexture(`tex_secret_panel_${safeType}`, () =>
+    createProceduralCanvasTexture(16, (ctx) => {
+      const rows = CLASSIC_SECRET_SPRITES_16[safeType];
+      const palette = {
+        '.': '#f8fafc',
+        'W': '#ffffff',
+        'L': '#cbd5e1',
+        '#': '#0f172a',
+        'R': '#ef4444',
+        'G': '#facc15',
+        'O': '#f97316',
+        'C': '#38bdf8',
+        'B': '#2563eb',
+        'P': '#f472b6',
+        'E': '#10b981',
+        'D': '#92400e',
+        'K': '#fde68a'
+      };
+      for (let y = 0; y < 16; y++) {
+        const line = rows[y];
+        for (let x = 0; x < 16; x++) {
+          ctx.fillStyle = palette[line[x]] || '#f8fafc';
           ctx.fillRect(x, y, 1, 1);
         }
       }
@@ -1615,9 +1780,10 @@ export function createEnemyMesh(enemyType = ENEMY_TYPES.BALLOM) {
 }
 
 /* ============================================================================
- * 6. 初代忠実 16x16 ドット絵パワーアップパネル全8種メッシュ工場（軽量2メッシュ構成）
- *    - 永続3種（火力/爆弾/スピード）：初代黄金ベベル枠
- *    - 一時5種（リモコン/壁通過/爆弾通過/耐火/無敵）：初代黄色ドット絵＋水色発光リム
+ * 6. 初代忠実 16x16 ドット絵パワーアップパネル全8種 ＆ 隠れボーナス6種メッシュ工場（各2メッシュ軽量）
+ *    - 通常永続3種（火力/爆弾/スピード）：初代黄金ベベル枠
+ *    - 通常一時5種（リモコン/壁通過/爆弾通過/耐火/無敵）：初代黄色ドット絵＋水色発光リム
+ *    - シークレットボーナス6種：純白パール地＋カラフルドット絵＋発光リム（0.1秒識別差別化）
  * ========================================================================== */
 
 /**
@@ -1676,6 +1842,58 @@ export function createItemMesh(itemType = ITEM_TYPES.FIRE) {
 
   group.add(icon);
   group.userData.isTemporaryItem = !isPersistent;
+  return group;
+}
+
+/**
+ * 初代オマージュ：ソロ通常面限定シークレットボーナス6種の3Dパネルを生成（白パール地＋カラフルドット絵＋発光リム・2メッシュ軽量）
+ * @param {string} [secretType=SECRET_TYPES.B_MARK] SECRET_TYPES のいずれか
+ * @returns {THREE.Group}
+ */
+export function createSecretBonusMesh(secretType = SECRET_TYPES.B_MARK) {
+  const safeType = SECRET_META[secretType] ? secretType : SECRET_TYPES.B_MARK;
+  const meta = SECRET_META[safeType];
+  const group = new THREE.Group();
+  group.name = 'secret-bonus';
+
+  // 上下ボビング・脈動対象の統合パネルグループ（name = 'secret-icon'）
+  const icon = new THREE.Group();
+  icon.name = 'secret-icon';
+  icon.position.y = 0.08;
+
+  // 1) 発光レア台座リム（1メッシュ：通常パネルよりわずかに大きく華やかに発光）
+  const baseGeo = getSharedBoxGeo(0.84, 0.14, 0.84);
+  const baseMat = getSharedStandardMat(`secret_rim_${safeType}`, {
+    color: meta.accentHex,
+    emissive: meta.iconHex,
+    emissiveIntensity: 0.68,
+    metalness: 0.45,
+    roughness: 0.22
+  });
+  const baseMesh = new THREE.Mesh(baseGeo, baseMat);
+  baseMesh.name = 'secret-panel-base';
+  baseMesh.position.y = 0.07;
+  baseMesh.castShadow = true;
+  baseMesh.receiveShadow = true;
+  icon.add(baseMesh);
+
+  // 2) 上面専用 白パール地16x16カラフルドット絵プレーン（1メッシュ：NearestFilter 鮮明正立）
+  const faceGeo = getSharedGeometry('secret_face_plane', () => {
+    const g = new THREE.PlaneGeometry(0.74, 0.74);
+    g.rotateX(-Math.PI / 2);
+    return g;
+  });
+  const faceMat = getSharedBasicMat(`secret_face_${safeType}`, {
+    map: getSecretBonusPanelTexture(safeType),
+    transparent: false
+  });
+  const faceMesh = new THREE.Mesh(faceGeo, faceMat);
+  faceMesh.name = 'secret-panel-face';
+  faceMesh.position.y = 0.145;
+  icon.add(faceMesh);
+
+  group.add(icon);
+  group.userData.secretType = safeType;
   return group;
 }
 
