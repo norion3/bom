@@ -1,13 +1,12 @@
 /**
  * entity.js
- * @version v2.5 (Solo Secret Bonus Triggers: RETRO PAD / DEV STAR / MASTER CROWN Integration - Phase F8)
+ * @version v2.6 (Classic Warm-Gold Door Unlock Particle Alignment for Plan B2 - Phase G3)
  * @changes
- *   - constants.js (v2.3) から SECRET_TYPES、player_ctrl.js (v2.3) から trySpawnStageSecret をインポート追加（既存片方向依存のため循環参照ゼロ）
- *   - detonateBomb() へソロ通常面限定シークレット条件トラッキング＆出現トリガーを統合（RETRO PAD: ドミノ誘爆6回 OR 累計爆弾炸裂18発 / MASTER CROWN: 全ソフトレンガ100%破壊 / DEV STAR 用 bricksBrokenCount 集計）
- *   - updateBlasts() の敵撃破時へ DEV STAR 条件トリガー（ソフトレンガ無破壊のまま3体撃破）を統合
- *   - 上記シークレット条件トリガー結線以外の爆弾起爆・0.05sドミノ誘爆・初代ギザギザ十字爆風アニメ・敵やられ2拍子演出接続・敵8種AI・時間＆扉進行・マルチ180秒決着＆サドンデス・デバッグヘルパー3種は v2.4 のまま 100% 維持
+ *   - 案B2（緑光柱・SFリング完全撤去＆奥側ヒンジ開閉木製ドア）に合わせて、updateStageTimeAndDoor() の敵全滅による扉開錠瞬間および debugClearAllEnemies() のデバッグ全滅開錠時のパーティクル色をエメラルド緑（0x34d399）からクラシック暖金（0xfef08a）へ統一
+ *   - 上記開錠パーティクル色統一以外のソロシークレット条件トリガー・爆弾起爆・0.05sドミノ誘爆・初代ギザギザ十字爆風アニメ・敵やられ2拍子演出接続・敵8種AI・時間＆扉進行・マルチ180秒決着＆サドンデス・デバッグヘルパーは v2.5 のまま 100% 維持
  *
  * @history
+ *   - v2.5 (Phase F8): ソロ通常面限定シークレットボーナス3種（RETRO PAD: 誘爆6回 OR 炸裂18発 / DEV STAR: レンガ無破壊3体撃破 / MASTER CROWN: 全ソフトレンガ100%破壊）の条件トリガーを detonateBomb() / updateBlasts() へ統合
  *   - v2.4 (Phase C6): 敵撃破時の3Dメッシュ処理を startEnemyDeathAnimation(en.mesh) へ接続し、マルチ残り45秒以下のサドンデス・プレッシャーブロック進行（0.85s間隔・0.65s赤警告予告・決定論的追いつき整合・圧壊処理）を統合
  *   - v2.3 (Phase V6): animateBlastMesh() を初代ボンバーマン実機リズム（4段階キレ＋約26Hz det=+1 ギザギザ交互位相反転フリッカー＋長さ固定1本線細絞り収束）へ刷新
  *   - v2.2 (Phase U4): 3種3層十字爆風バリアント連動（acquireBlastMesh へ dirIdx / isEnd 渡し）・3フェーズ熱波＆中心衝撃リングアニメ刷新・ヒント系フローティング文字3種（EXIT FOUND! / EXIT OPEN! / TIME UP! PONTAN x10!）撤去を実装
@@ -616,7 +615,7 @@ function updateStageTimeAndDoor(dt, inReadyGrace, isMulti, isMultiGuest) {
     }
   }
 
-  // 3) 出口の扉：露出済みかつ生存敵が 0 体になった瞬間に自動開錠（緑発光＋光柱）
+  // 3) 出口の扉：露出済みかつ生存敵が 0 体になった瞬間に自動開錠（案B2：奥へ開く木製ドア＋クラシック暖金スパーク）
   const door = stageRuntime.door;
   if (door.exists && door.revealed) {
     let aliveEnemies = 0;
@@ -636,7 +635,7 @@ function updateStageTimeAndDoor(dt, inReadyGrace, isMulti, isMultiGuest) {
         const dx = gridToWorldX(door.col, cols);
         const dz = gridToWorldZ(door.row, rows);
         sound.playDoorUnlock();
-        spawnParticles(dx, 0.45, dz, 0x34d399, 16, 5.2);
+        spawnParticles(dx, 0.45, dz, 0xfef08a, 16, 5.2);
       }
     }
   }
@@ -1467,7 +1466,7 @@ export function debugClearAllEnemies() {
   for (let i = entities.enemies.length - 1; i >= 0; i--) {
     const en = entities.enemies[i];
     if (en && en.alive) {
-      spawnParticles(en.x, Math.max(0.3, en.y + 0.3), en.z, 0x34d399, 8, 4.2);
+      spawnParticles(en.x, Math.max(0.3, en.y + 0.3), en.z, 0xfef08a, 8, 4.2);
     }
     if (en && en.mesh) {
       removeEntityMesh(en.mesh);
@@ -1494,7 +1493,8 @@ export function debugClearAllEnemies() {
     const dx = gridToWorldX(door.col, cols);
     const dz = gridToWorldZ(door.row, rows);
     sound.playDoorUnlock();
-    enqueueFloatText(dx, 1.35, dz, 'DEBUG: EXIT OPEN!', 'emerald');
+    spawnParticles(dx, 0.45, dz, 0xfef08a, 16, 5.2);
+    enqueueFloatText(dx, 1.35, dz, 'DEBUG: EXIT OPEN!', 'yellow');
   }
 
   gameState.hudDirty = true;

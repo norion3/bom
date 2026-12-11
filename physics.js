@@ -1,12 +1,14 @@
 /**
  * physics.js
- * @version v2.0 (Vertical Bomberman Grid Collision, Corner Slide Assist, Bomb Exit Mask & 4-Way Blast Raycast - Phase 7)
+ * @version v2.1 (Wall-Aware Smart Axis Resolver & Always-On 0.42u Corner Slide Assist for Diagonal Input - Phase G5)
  * @changes
- *   - 既存の 60Hz 基準固定タイムステップ＆仮想時計 simTimeSec・指数減衰/補間/最短角度補間・判定タイマー減衰・同座標 NaN 防護・AABB 衝突関数を完全継承
- *   - 旧 STAGE_WIDTH_HALF 依存の clampStageX() を盤面寸法（stageRuntime.cols / rows）基準の clampBoardX() / clampBoardZ() へ刷新
- *   - 爆弾設置直後の脱出境界管理（BOMB_EXIT_THRESHOLD = 0.83・衝突半幅 0.485u による解除時めり込み 0.000u 保証）および updateBombPassThroughMasks() を実装
- *   - 2軸独立フォールバック＆柱角の自動コーナースライド補正（CORNER_ASSIST_THRESHOLD = 0.40）付きグリッド移動 moveGridActor() を実装
- *   - ハードウォール停止・ソフトレンガ1枚貫通停止のゼロアロケーション4方向十字爆風レイキャスト computeCrossBlastCells() を実装
+ *   - moveGridActor() をボンバーマン専用「Wall-Aware Smart Axis Resolver」へ刷新し、斜め入力時でも単一進行軸 100% フルスピード（driveMag = max(|ix|, |iz|)）で移動するよう最適化（従来の √2 単位円正規化による最大 -29% 減速を解消）
+ *   - 主軸（P）が壁ブロックされた際は「まず主軸の角自動スライド補正 → 不成立なら副軸（S）へ 100% フルスピード自動迂回 → 副軸が角に当たれば副軸角補正」をゼロアロケーションで順次解決し、角の手前からの先行斜め曲がり（Corner Pre-Turn）と十字路での直進安定性を両立
+ *   - 従来の斜め時角補正無効化条件（Math.abs(iz) < 0.45 等）を撤廃し、斜め入力中でも SMART_CORNER_ASSIST_THRESHOLD（0.42u）以内の柱角自動スライド補正が常時稼働するよう強化
+ *   - ヘッダーへ @history 来歴セクションを追加（上記 moveGridActor() 刷新以外の 60Hz 固定タイムステップ・補間ユーティリティ・爆弾脱出マスク・AABB/円判定・4方向十字爆風レイキャストは v2.0 のまま 100% 維持）
+ *
+ * @history
+ *   - v2.0 (Phase 7): 縦型スクロールボンバーマン用 60Hz固定タイムステップ＆仮想時計・盤面寸法クランプ・爆弾脱出マスク（0.83u）・2軸独立フォールバック＆0.40u角スライド移動・ゼロアロケーション4方向十字爆風レイキャストを実装
  *
  * Tier 2 機構モジュール：固定刻み物理ループ駆動・仮想時計保護・グリッド移動＆角補正・爆風レイキャスト
  */
@@ -56,6 +58,12 @@ const BOMB_COLLISION_HALF = 0.485;
 
 /** 壁・レンガセルの衝突AABB半幅 */
 const WALL_COLLISION_HALF = TILE_SIZE * 0.5;
+
+/** 斜めスマート補正対応の角自動スライド補正幅（0.42u：隣柱領域 0.50u に対して 0.08u 安全マージン保持） */
+const SMART_CORNER_ASSIST_THRESHOLD = Math.max(CORNER_ASSIST_THRESHOLD, 0.42);
+
+/** 副軸（先行曲がり予約）を有効とみなす最小入力閾値 */
+const SECONDARY_AXIS_THRESHOLD = 0.12;
 
 /**
  * 物理アキュムレータを 0 リセット
@@ -324,7 +332,7 @@ export function intersectsPointBox2D(px, py, bx, by, brx, bry) {
 }
 
 /* ============================================================================
- * 5. ボンバーマン専用 グリッド衝突・爆弾脱出管理・角自動スライド移動
+ * 5. ボンバーマン専用 グリッド衝突・爆弾脱出管理・スマート軸解決＆角自動スライド移動
  * ========================================================================== */
 
 /**
@@ -525,11 +533,72 @@ function tryAxisMove(x, z, delta, axis, radius, opts) {
   return _axisStepOut;
 }
 
+/** 角自動スライド補正用事前確保出力バッファ（ゼロアロケーション） */
+const _cornerAssistOut = { x: 0, z: 0, slid: false };
+
 /**
- * ボンバーマン専用 グリッド移動（2軸独立フォールバック ＋ 0.40u 自動コーナースライド補正）
- * - 斜め入力時は X/Z 両軸を独立評価し、片方が壁でももう片方へ滑らかにフォールバック移動
- * - 柱の角に引っかかった際、進行先の最寄り通路中心から CORNER_ASSIST_THRESHOLD (0.40u) 以内なら
- *   直交方向へ自動スライドしてスムーズに曲がれる極上のスマホ操作感を実現
+ * 指定進行軸（x または z）が柱の角に引っかかった際、進行先セルが空いていて
+ * 通路中心からのズレが SMART_CORNER_ASSIST_THRESHOLD (0.42u) 以内なら直交方向へ自動スライドする
+ * @param {number} nx
+ * @param {number} nz
+ * @param {'x'|'z'} axis
+ * @param {number} dirSign -1 または +1
+ * @param {number} maxSlideDist
+ * @param {number} radius
+ * @param {object} opts
+ * @param {number} cols
+ * @param {number} rows
+ * @returns {{x: number, z: number, slid: boolean}}
+ */
+function tryCornerSlideAssist(nx, nz, axis, dirSign, maxSlideDist, radius, opts, cols, rows) {
+  _cornerAssistOut.x = nx;
+  _cornerAssistOut.z = nz;
+  _cornerAssistOut.slid = false;
+
+  const curCol = worldToGridCol(nx, cols);
+  const curRow = worldToGridRow(nz, rows);
+
+  if (axis === 'x') {
+    const nextCol = curCol + dirSign;
+    if (!isCellBlockedForActor(nextCol, curRow, opts)) {
+      const targetZ = gridToWorldZ(curRow, rows);
+      const diffZ = targetZ - nz;
+      const absDiffZ = Math.abs(diffZ);
+      if (absDiffZ > 0.002 && absDiffZ <= SMART_CORNER_ASSIST_THRESHOLD) {
+        const assistDeltaZ = Math.sign(diffZ) * Math.min(absDiffZ, maxSlideDist);
+        const ar = tryAxisMove(nx, nz, assistDeltaZ, 'z', radius, opts);
+        if (Math.abs(ar.pos - nz) > 0.0002) {
+          _cornerAssistOut.z = ar.pos;
+          _cornerAssistOut.slid = true;
+        }
+      }
+    }
+  } else {
+    const nextRow = curRow + dirSign;
+    if (!isCellBlockedForActor(curCol, nextRow, opts)) {
+      const targetX = gridToWorldX(curCol, cols);
+      const diffX = targetX - nx;
+      const absDiffX = Math.abs(diffX);
+      if (absDiffX > 0.002 && absDiffX <= SMART_CORNER_ASSIST_THRESHOLD) {
+        const assistDeltaX = Math.sign(diffX) * Math.min(absDiffX, maxSlideDist);
+        const ar = tryAxisMove(nx, nz, assistDeltaX, 'x', radius, opts);
+        if (Math.abs(ar.pos - nx) > 0.0002) {
+          _cornerAssistOut.x = ar.pos;
+          _cornerAssistOut.slid = true;
+        }
+      }
+    }
+  }
+
+  return _cornerAssistOut;
+}
+
+/**
+ * ボンバーマン専用 グリッド移動（Wall-Aware Smart Axis Resolver ＋ 常時稼働 0.42u 自動コーナースライド補正）
+ * - 状況A（主軸P通行可・副軸S壁ブロック）：主軸Pへ 100% フルスピード直進（斜め減速 0%）
+ * - 状況B（主軸P壁ブロック・副軸S通行可）：主軸角補正を優先評価し、まだ角手前なら副軸Sへ 100% フルスピード自動迂回（角到来で主軸へ自動吸い込み）
+ * - 状況C（十字路・広場でP/S両方通行可）：ヒステリシス確定済みの主軸Pへ 100% フルスピード直進（勝手な曲がり 0%）
+ * - 状況D（柱角接触）：斜め入力中でも 0.42u 角自動スライド補正を常時稼働（主軸→副軸の順で安全解決）
  *
  * @param {{x: number, z: number, slot?: number}} actor
  * @param {number} inputX -1..+1（右が +1）
@@ -551,84 +620,76 @@ export function moveGridActor(actor, inputX, inputZ, speed, dtSec, opts = {}, ou
 
   const ix = clamp(safeFinite(inputX, 0), -1, 1);
   const iz = clamp(safeFinite(inputZ, 0), -1, 1);
-  const mag = Math.hypot(ix, iz);
+  const absX = Math.abs(ix);
+  const absZ = Math.abs(iz);
+  const driveMag = Math.max(absX, absZ);
 
-  if (mag < 0.001 || safeSpeed <= 0 || safeDt <= 0) {
+  if (driveMag < 0.001 || safeSpeed <= 0 || safeDt <= 0) {
     out.x = curX;
     out.z = curZ;
     out.moved = false;
     return out;
   }
 
-  // 斜め移動が √2 倍速にならないよう単位円クランプ正規化
-  const scale = mag > 1 ? (1 / mag) : 1;
-  const stepDist = safeSpeed * safeDt;
-  const dx = ix * scale * stepDist;
-  const dz = iz * scale * stepDist;
-
+  // 単一進行軸 100% フルスピード（斜め入力でも √2 減速ゼロ）
+  const stepDist = safeSpeed * safeDt * driveMag;
   const cols = stageRuntime.cols || 11;
   const rows = stageRuntime.rows || 25;
+
+  const primaryIsX = absX >= absZ;
+  const primaryAxis = primaryIsX ? 'x' : 'z';
+  const primaryDir = primaryIsX ? (ix >= 0 ? 1 : -1) : (iz >= 0 ? 1 : -1);
+
+  const secondaryAxis = primaryIsX ? 'z' : 'x';
+  const secondaryAbs = primaryIsX ? absZ : absX;
+  const hasSecondary = secondaryAbs >= SECONDARY_AXIS_THRESHOLD;
+  const secondaryDir = primaryIsX ? (iz >= 0 ? 1 : -1) : (ix >= 0 ? 1 : -1);
 
   let nx = curX;
   let nz = curZ;
 
-  // 入力成分が大きい軸を優先して2軸独立移動（斜め2軸フォールバック）
-  const xFirst = Math.abs(dx) >= Math.abs(dz);
-  let xBlocked = false;
-  let zBlocked = false;
-
-  if (xFirst) {
-    const rx = tryAxisMove(nx, nz, dx, 'x', radius, opts);
-    nx = rx.pos;
-    xBlocked = rx.blocked;
-
-    const rz = tryAxisMove(nx, nz, dz, 'z', radius, opts);
-    nz = rz.pos;
-    zBlocked = rz.blocked;
+  // 1) 主軸（P）へ 100% フルスピード移動を試行
+  const pStart = primaryIsX ? nx : nz;
+  const pr = tryAxisMove(nx, nz, primaryDir * stepDist, primaryAxis, radius, opts);
+  if (primaryIsX) {
+    nx = pr.pos;
   } else {
-    const rz = tryAxisMove(nx, nz, dz, 'z', radius, opts);
-    nz = rz.pos;
-    zBlocked = rz.blocked;
-
-    const rx = tryAxisMove(nx, nz, dx, 'x', radius, opts);
-    nx = rx.pos;
-    xBlocked = rx.blocked;
+    nz = pr.pos;
   }
 
-  // 自動コーナースライド補正（CORNER_ASSIST_THRESHOLD = 0.40u）
-  if (enableAssist) {
-    // 1) X軸方向へ進みたいが柱の角に引っかかった場合 → 通路行中心 Z へ自動スライド
-    if (xBlocked && Math.abs(ix) >= 0.25 && Math.abs(iz) < 0.45) {
-      const dirX = ix > 0 ? 1 : -1;
-      const curCol = worldToGridCol(nx, cols);
-      const curRow = worldToGridRow(nz, rows);
-      const nextCol = curCol + dirX;
-      if (!isCellBlockedForActor(nextCol, curRow, opts)) {
-        const targetZ = gridToWorldZ(curRow, rows);
-        const diffZ = targetZ - nz;
-        const absDiffZ = Math.abs(diffZ);
-        if (absDiffZ > 0.002 && absDiffZ <= CORNER_ASSIST_THRESHOLD) {
-          const assistDeltaZ = Math.sign(diffZ) * Math.min(absDiffZ, stepDist);
-          const ar = tryAxisMove(nx, nz, assistDeltaZ, 'z', radius, opts);
-          nz = ar.pos;
-        }
+  const pMoved = Math.abs(pr.pos - pStart);
+  const remainDist = Math.max(0, stepDist - pMoved);
+
+  // 2) 主軸（P）がブロックされた場合：主軸角自動スライド優先 → 不成立なら副軸（S）自動迂回＆副軸角補正
+  if (pr.blocked && remainDist > 0.0005) {
+    let resolvedByPrimaryAssist = false;
+
+    if (enableAssist) {
+      const ca = tryCornerSlideAssist(nx, nz, primaryAxis, primaryDir, remainDist, radius, opts, cols, rows);
+      if (ca.slid) {
+        nx = ca.x;
+        nz = ca.z;
+        resolvedByPrimaryAssist = true;
       }
     }
 
-    // 2) Z軸方向へ進みたいが柱の角に引っかかった場合 → 通路列中心 X へ自動スライド
-    if (zBlocked && Math.abs(iz) >= 0.25 && Math.abs(ix) < 0.45) {
-      const dirZ = iz > 0 ? 1 : -1;
-      const curCol = worldToGridCol(nx, cols);
-      const curRow = worldToGridRow(nz, rows);
-      const nextRow = curRow + dirZ;
-      if (!isCellBlockedForActor(curCol, nextRow, opts)) {
-        const targetX = gridToWorldX(curCol, cols);
-        const diffX = targetX - nx;
-        const absDiffX = Math.abs(diffX);
-        if (absDiffX > 0.002 && absDiffX <= CORNER_ASSIST_THRESHOLD) {
-          const assistDeltaX = Math.sign(diffX) * Math.min(absDiffX, stepDist);
-          const ar = tryAxisMove(nx, nz, assistDeltaX, 'x', radius, opts);
-          nx = ar.pos;
+    if (!resolvedByPrimaryAssist && hasSecondary) {
+      const sStart = secondaryAxis === 'x' ? nx : nz;
+      const sr = tryAxisMove(nx, nz, secondaryDir * remainDist, secondaryAxis, radius, opts);
+      if (secondaryAxis === 'x') {
+        nx = sr.pos;
+      } else {
+        nz = sr.pos;
+      }
+
+      const sMoved = Math.abs(sr.pos - sStart);
+      const sRemain = Math.max(0, remainDist - sMoved);
+
+      if (sr.blocked && enableAssist && sRemain > 0.0005) {
+        const sca = tryCornerSlideAssist(nx, nz, secondaryAxis, secondaryDir, sRemain, radius, opts, cols, rows);
+        if (sca.slid) {
+          nx = sca.x;
+          nz = sca.z;
         }
       }
     }

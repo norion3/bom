@@ -1,14 +1,13 @@
 /**
  * world.js
- * @version v2.4 (Visible-Band Shadow Tracking for 11x35, 2-Beat Enemy Death Shock+Spin & Secret Bonus 3D Visuals - Phase F6)
+ * @version v2.5 (Classic Hinged Wooden Exit Door Open/Close Animation & Subtle Warm Stairs Breath - Phase G2)
  * @changes
- *   - constants.js (v2.3) から CAMERA_ELEVATION_DEG / SECRET_META、materials.js (v2.4) から createSecretBonusMesh をインポート追加
- *   - updateShadowCameraFollow() を「通常視点（playing / title / waiting）：world3D.camera から仰角57度の注視点 zLook を循環参照ゼロ逆算し (zLook - 2.0) 基準で追従」「演出ズーム中（stage_clear / bonus_clear / ending / miss / gameover）：ローカル自機基準へ自動切替」へ最適化し、11x35 縦長盤面全域での影切れ 0% を保証
- *   - startEnemyDeathAnimation() および updateStageVisuals() 内の敵やられ演出を「0.14s ギョッと静止膨張(1.28倍)＆ブルブル震え → 0.24s 跳ねスピン消滅（計 0.38s）」の2拍子へ刷新（論理判定・扉開錠への遅延 0.000s 維持）
- *   - シークレットボーナス3D表示管理 API（spawnSecretBonusVisual / removeSecretBonusVisual）・正面固定ボビング＆定期スパークル更新・clearStageWorld() 冪等解放・rebuildStageAfterContextRestore() 非破壊再構築を統合
- *   - 上記以外のO(1)プール・4色ロボ構築・初代ベベルハード壁・レンガ崩壊・プレッシャーブロック・マルチ敗者ドロップ・扉ビジュアル・エンティティスポナーは v2.3 のまま 100% 維持
+ *   - buildStageWorld() および revealDoorVisual() の applyDoorVisualState() 呼び出しへ immediate = true を指定し、ステージ構築・扉露出・WebGL復帰時に現在の開閉状態（0 / -1.18 rad）へ即時スナップ反映するよう整合
+ *   - updateStageVisuals() から撤去済みの旧リング回転（door-rim）・緑光柱脈動（door-pillar）を削除し、materials.js (v2.5) の奥側ヒンジ（door-leaf-pivot）を約 0.22s で滑らかに開閉するフレームレート非依存の指数補間アニメ（敵全滅でパカッと開き、ドア誤爆による再封印時も自動で閉鎖）および開錠中のみ地下階段（door-stairs）へ極控えめな暖色ブレスを加える更新へ刷新
+ *   - 上記の出口の扉（案B2）アニメーション整合以外の全プール管理・4色ロボ・シャドウ可視帯追従・敵やられ2拍子演出・レンガ崩壊・プレッシャーブロック・シークレットボーナス・マルチ敗者ドロップは v2.4 のまま 100% 維持
  *
  * @history
+ *   - v2.4 (Phase F6): updateShadowCameraFollow() の通常視点カメラ注視点基準／演出ズーム自機基準の自動切替（11x35 影切れ 0% 保証）、敵やられ2拍子演出（0.14s ギョッと膨張＆震え → 0.24s 跳ねスピン消滅）、およびシークレットボーナス3Dビジュアル管理（スポーン・消去・ボビング＆スパークル・clearStageWorld / rebuildStageAfterContextRestore 整合）を実装
  *   - v2.3 (Phase C4): 初代グレーベベルハード壁 InstancedMesh 1本化（高さ 0.68u）・SHADOW_RANGE 28u 拡張・WebGL復帰時 markSharedTexturesForRestore()・ソフトレンガひび割れ崩壊（0.24s）・敵スピン吹っ飛び（0.30s）・マルチサドンデス プレッシャーブロック管理・正面固定16x16アイテムパネル・循環参照ゼロのマルチ敗者アイテムドロップ dropDefeatedPlayerItems() を実装
  *   - v2.2 (Phase V5): 循環参照ゼロの resolveLocalPlayer() を追加し、updateShadowCameraFollow() および updateStageVisuals() のリモコンターゲットリング参照対象をスロット不変ローカル自機へ修正
  *   - v2.1 (Phase U3): materials.js (v2.1) の configureBlastMeshVariant() と連動し、acquireBlastMesh(wx, wz, dirIdx, isEnd)・clearBlasts()・releaseBlastMesh()・rebuildStageAfterContextRestore() を3種十字爆風バリアントへ整合
@@ -1035,14 +1034,14 @@ export function buildStageWorld() {
     world3D.stageGroup.add(wallBodyInst);
   }
 
-  // 5) 出口の扉構築（ソロ通常面のみ存在・未露出時はレンガ下で非表示待機）
+  // 5) 出口の扉構築（ソロ通常面のみ存在・未露出時はレンガ下で非表示待機・初期開閉状態へ即時スナップ）
   if (stageRuntime.door.exists) {
     const doorMesh = createDoorMesh();
     const dx = gridToWorldX(stageRuntime.door.col, cols);
     const dz = gridToWorldZ(stageRuntime.door.row, rows);
     doorMesh.position.set(dx, 0, dz);
     doorMesh.visible = Boolean(stageRuntime.door.revealed);
-    applyDoorVisualState(doorMesh, Boolean(stageRuntime.door.open));
+    applyDoorVisualState(doorMesh, Boolean(stageRuntime.door.open), true);
     world3D.stageGroup.add(doorMesh);
     world3D.doorMesh = doorMesh;
   }
@@ -1180,21 +1179,21 @@ export function spawnPressureBlockVisual(col, row, immediate = false) {
 }
 
 /**
- * 出口の扉がレンガ下から露出した瞬間に3Dメッシュを可視化
+ * 出口の扉がレンガ下から露出した瞬間に3Dメッシュを可視化（現在開閉状態へ即時反映）
  */
 export function revealDoorVisual() {
   if (!world3D.doorMesh) return;
   world3D.doorMesh.visible = true;
-  applyDoorVisualState(world3D.doorMesh, Boolean(stageRuntime.door.open));
+  applyDoorVisualState(world3D.doorMesh, Boolean(stageRuntime.door.open), true);
 }
 
 /**
- * 出口の扉の開錠状態（クラシック木製封印 ⇔ 黄金エメラルド発光＋緑光柱）を同期
+ * 出口の扉の開錠状態（閉じた初代赤茶6パネル木製ドア ⇔ 奥へ開いて地下階段露出）を同期
  * @param {boolean} isOpen
  */
 export function setDoorOpenVisual(isOpen) {
   if (!world3D.doorMesh) return;
-  applyDoorVisualState(world3D.doorMesh, Boolean(isOpen));
+  applyDoorVisualState(world3D.doorMesh, Boolean(isOpen), false);
 }
 
 /* ============================================================================
@@ -1585,7 +1584,7 @@ export function rebuildStageAfterContextRestore() {
  * ========================================================================== */
 
 /**
- * 扉開錠演出・正面固定16x16アイテム＆シークレットパネルボビング・ソフトレンガひび割れ崩壊・
+ * 扉ヒンジ開閉アニメ（案B2）・正面固定16x16アイテム＆シークレットパネルボビング・ソフトレンガひび割れ崩壊・
  * 敵やられ2拍子（0.14s驚き→0.24sスピン）消滅・プレッシャーブロック予告＆落下・
  * リモコンターゲットリング・プレイヤー発光オーラを秒ベースで滑らかに更新する
  * @param {number} dt 秒
@@ -1595,16 +1594,31 @@ export function updateStageVisuals(dt, simTimeSec) {
   const safeDt = clamp(safeFinite(dt, 0), 0, 0.05);
   const t = safeFinite(simTimeSec, 0);
 
-  // 1) 出口の扉：開錠時のリング回転＆緑光柱の穏やかな呼吸脈動
-  if (world3D.doorMesh && world3D.doorMesh.visible && stageRuntime.door.open) {
-    const rim = world3D.doorMesh.getObjectByName('door-rim');
-    if (rim) {
-      rim.rotation.z = t * 2.4;
+  // 1) 出口の扉（案B2）：奥側ヒンジの滑らか開閉アニメ（約 0.22s・ドア誤爆再封印時も自動閉鎖）＆開錠時の極控えめ暖色ブレス
+  if (world3D.doorMesh && world3D.doorMesh.visible) {
+    const refs = world3D.doorMesh.userData && world3D.doorMesh.userData.doorRefs;
+    const leafPivot = (refs && refs.leafPivot) || world3D.doorMesh.getObjectByName('door-leaf-pivot');
+    const targetAngle = Number.isFinite(world3D.doorMesh.userData && world3D.doorMesh.userData.targetOpenAngle)
+      ? world3D.doorMesh.userData.targetOpenAngle
+      : (stageRuntime.door.open ? -1.18 : 0);
+
+    if (leafPivot) {
+      const diff = targetAngle - leafPivot.rotation.x;
+      if (Math.abs(diff) > 0.002) {
+        const k = 1 - Math.exp(-16.0 * safeDt);
+        leafPivot.rotation.x += diff * k;
+      } else {
+        leafPivot.rotation.x = targetAngle;
+      }
     }
-    const pillar = world3D.doorMesh.getObjectByName('door-pillar');
-    if (pillar && pillar.visible) {
-      const pulse = 0.90 + Math.sin(t * 5.2) * 0.12;
-      pillar.scale.set(pulse, 1.0, pulse);
+
+    const stairs = (refs && refs.stairs) || world3D.doorMesh.getObjectByName('door-stairs');
+    if (stairs && stairs.material && 'emissiveIntensity' in stairs.material) {
+      if (stageRuntime.door.open) {
+        stairs.material.emissiveIntensity = 0.11 + Math.sin(t * 3.2) * 0.04;
+      } else if (stairs.material.emissiveIntensity !== 0) {
+        stairs.material.emissiveIntensity = 0;
+      }
     }
   }
 

@@ -1,12 +1,14 @@
 /**
  * materials.js
- * @version v2.4 (Classic Homage 16x16 Pixel Secret Bonus 6-Type Panel Factory - Phase F5)
+ * @version v2.5 (Classic Authentic 6-Panel Red-Brown Hinged Wooden Exit Door & Stone Stairs - Phase G1)
  * @changes
- *   - constants.js (v2.3) から SECRET_TYPES / SECRET_META をインポート追加
- *   - 初代ボンバーマン名物の隠れキャラ6種（B MARK / GODDESS / FIZZ CAN / RETRO PAD / DEV STAR / MASTER CROWN）へのオマージュとして、白パール地＋カラフルな 16x16 ドット絵テクスチャ（CLASSIC_SECRET_SPRITES_16 / getSecretBonusPanelTexture：SRGBColorSpace・NearestFilter・sharedTexturesSet 保護）および発光リム付き2メッシュ軽量パネル生成関数 createSecretBonusMesh(secretType) を追加
- *   - 上記以外の全キャッシュ・初代ベベルハードブロック・1メッシュ3段ソフトレンガ・木製縦格子ドア・プレッシャーブロック・通常16x16アイテム8種・初代ギザギザ十字爆風・爆弾・ターゲットリング・かわいい敵8種・新4色ロボ着色・オーラ・AnimController は v2.3 のまま 100% 維持
+ *   - 出口の扉から SF 的な緑光柱（door-pillar）・回転リング（door-rim）・緑色自己発光を完全撤去
+ *   - getClassicDoorTexture() を初代FC実機忠実の赤茶6パネル木製ドアテクスチャ（#a24c1e＋こげ茶枠 #3b1502・6パネル立体彫り・SRGBColorSpace・sharedTexturesSet 保護）へ刷新し、開錠時に現れるクラシック石造り地下階段テクスチャ getClassicDoorStairsTexture() を追加
+ *   - createDoorMesh() および applyDoorVisualState(doorGroup, isOpen, immediate = false) を奥側ヒンジ開閉構造（door-leaf-pivot: 0 ↔ -1.18 rad・隣マス干渉 0.000u・57度カメラから地下階段 100% 露出）へ刷新
+ *   - 上記出口の扉（案B2）刷新以外の全キャッシュ・ハード壁・ソフトレンガ・プレッシャーブロック・アイテム8種・シークレット6種・初代ギザギザ十字爆風・爆弾・ターゲットリング・かわいい敵8種・新4色ロボ着色・オーラ・AnimController は v2.4 のまま 100% 維持
  *
  * @history
+ *   - v2.4 (Phase F5): 初代オマージュ 16x16 ドット絵シークレットボーナス6種パネル createSecretBonusMesh()（白パール地＋カラフルドット絵＋発光リム・SRGBColorSpace・NearestFilter・2メッシュ軽量）を追加
  *   - v2.3 (Phase C3): 共有プロシージャル CanvasTexture キャッシュ（SRGBColorSpace・markSharedTexturesForRestore）・初代ベベルハード壁・1メッシュ3段白灰レンガ（高さ 0.60u）＆ひび割れ崩壊マテリアル・初代木製縦格子ドア・添付画像忠実16x16ドット絵8種パネル・プレッシャーブロック赤警告枠＆落下ブロック（高さ 0.68u）・オーラ中心高さ 0.52 調整を実装
  *   - v2.2 (Phase V3): 初代ボンバーマン忠実 3D ギザギザ十字火炎（ExtrudeGeometry・上下対称不透明3層・全バリアント3メッシュ・det=+1 反転対応）・向き別微小Yオフセット・新4色ロボ emissiveIntensity 0.20 均一化を実装
  *   - v2.1 (Phase U2): ボンバーマン風3種切替式丸み3層十字爆風（中心ハブ＋衝撃リング／中間連続丸みビーム／先端丸み穂先チップ）および configureBlastMeshVariant() を実装
@@ -200,7 +202,7 @@ export function disposeHierarchy(root) {
 }
 
 /* ============================================================================
- * 1.5 プロシージャル CanvasTexture 描画ヘルパー（初代忠実ブロック・扉・警告枠・8種＆隠れ6種ドット絵）
+ * 1.5 プロシージャル CanvasTexture 描画ヘルパー（初代忠実ブロック・扉＆階段・警告枠・8種＆隠れ6種ドット絵）
  * ========================================================================== */
 
 /**
@@ -381,42 +383,109 @@ function getSoftBrickTexture(brickHex = 0xdedad2, cracked = false) {
 }
 
 /**
- * 初代クラシック木製縦格子ドア用テクスチャ生成（64x64）
+ * 初代FC実機忠実：赤茶6パネルクラシック木製ドア用テクスチャ生成（64x64・SRGBColorSpace）
  * @returns {THREE.CanvasTexture}
  */
 function getClassicDoorTexture() {
-  return getSharedTexture('tex_classic_door', () =>
+  return getSharedTexture('tex_classic_door_6panel', () =>
     createProceduralCanvasTexture(64, (ctx, s) => {
-      // 外枠こげ茶木フレーム
+      // 外周こげ茶木枠フレーム
       ctx.fillStyle = '#3b1502';
       ctx.fillRect(0, 0, s, s);
 
-      // 内側木板パネル
-      ctx.fillStyle = '#9a5b25';
-      ctx.fillRect(5, 5, s - 10, s - 10);
+      // 赤茶ベース木板（初代FC版ブリックブラウン準拠）
+      ctx.fillStyle = '#a24c1e';
+      ctx.fillRect(4, 4, s - 8, s - 8);
 
-      // 木板ハイライト縁
-      ctx.fillStyle = '#c27b38';
-      ctx.fillRect(5, 5, s - 10, 3);
-      ctx.fillRect(5, 5, 3, s - 10);
+      // 外枠内側ハイライト
+      ctx.fillStyle = '#c86c34';
+      ctx.fillRect(4, 4, s - 8, 2);
+      ctx.fillRect(4, 4, 2, s - 8);
 
-      // 縦格子（板の継ぎ目ライン4本）
-      ctx.fillStyle = '#3b1502';
-      const bars = [17, 29, 41, 53];
-      for (let i = 0; i < bars.length; i++) {
-        ctx.fillRect(bars[i], 5, 3, s - 10);
+      // 6パネル彫り枠（2列 × 3段の初代クラシック扉意匠）
+      const panelXs = [8, 35];
+      const panelYs = [8, 26, 44];
+      const pw = 21;
+      const ph = 13;
+
+      for (let r = 0; r < panelYs.length; r++) {
+        for (let c = 0; c < panelXs.length; c++) {
+          const px = panelXs[c];
+          const py = panelYs[r];
+
+          // パネル溝影（左上暗く・右下明るくして彫り込み立体感）
+          ctx.fillStyle = '#5a2107';
+          ctx.fillRect(px, py, pw, ph);
+
+          ctx.fillStyle = '#c86c34';
+          ctx.fillRect(px + 1, py + ph - 2, pw - 1, 2);
+          ctx.fillRect(px + pw - 2, py + 1, 2, ph - 1);
+
+          // パネル内面
+          ctx.fillStyle = '#8b3c14';
+          ctx.fillRect(px + 2, py + 2, pw - 4, ph - 4);
+        }
       }
 
-      // 横桟（上下の補強バー）
-      ctx.fillStyle = '#5c2408';
-      ctx.fillRect(5, 13, s - 10, 5);
-      ctx.fillRect(5, 46, s - 10, 5);
-
-      // クラシック真鍮ノブ
+      // クラシック真鍮ノブ（右側中央）
+      ctx.fillStyle = '#3b1502';
+      ctx.fillRect(50, 29, 8, 8);
       ctx.fillStyle = '#facc15';
-      ctx.fillRect(45, 29, 6, 6);
-      ctx.fillStyle = '#78350f';
-      ctx.fillRect(47, 31, 2, 2);
+      ctx.fillRect(51, 30, 6, 6);
+      ctx.fillStyle = '#fef08a';
+      ctx.fillRect(52, 31, 2, 2);
+    }, false)
+  );
+}
+
+/**
+ * 案B2開錠時出現：クラシック石造り地下階段用テクスチャ生成（64x64・SRGBColorSpace）
+ * @returns {THREE.CanvasTexture}
+ */
+function getClassicDoorStairsTexture() {
+  return getSharedTexture('tex_classic_door_stairs', () =>
+    createProceduralCanvasTexture(64, (ctx, s) => {
+      // 深い地下空間ベース
+      ctx.fillStyle = '#120d0a';
+      ctx.fillRect(0, 0, s, s);
+
+      // 左右の石造り側壁枠
+      ctx.fillStyle = '#473d36';
+      ctx.fillRect(0, 0, 7, s);
+      ctx.fillRect(s - 7, 0, 7, s);
+      ctx.fillStyle = '#6b5e54';
+      ctx.fillRect(6, 0, 2, s);
+      ctx.fillRect(s - 8, 0, 2, s);
+
+      // 手前（下）から奥（上）へ降りていく5段のクラシック石階段（奥ほど暗く奥行きを強調）
+      const stepColors = ['#c8bfb2', '#a89f91', '#847b6e', '#5d554b', '#362f29'];
+      const stepHi = ['#eae3d8', '#c9c0b3', '#a3998b', '#786e62', '#4c433b'];
+      const stepCount = stepColors.length;
+      const startY = 8;
+      const stepH = 10;
+
+      for (let i = 0; i < stepCount; i++) {
+        // 下側（手前）を明るく、上側（奥・地下深部）を暗く描画
+        const colorIdx = (stepCount - 1) - i;
+        const y = startY + i * stepH;
+        ctx.fillStyle = stepColors[colorIdx];
+        ctx.fillRect(8, y, s - 16, stepH - 2);
+
+        // 各段の踏み面エッジハイライト
+        ctx.fillStyle = stepHi[colorIdx];
+        ctx.fillRect(8, y, s - 16, 2);
+
+        // 段差の濃い影線
+        ctx.fillStyle = '#1a1410';
+        ctx.fillRect(8, y + stepH - 2, s - 16, 2);
+      }
+
+      // 最奥の地下入口の暗がり＆ほのかな暖色ガイド縁
+      ctx.fillStyle = '#0c0806';
+      ctx.fillRect(8, 0, s - 16, startY);
+      ctx.strokeStyle = '#3b1502';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(1.5, 1.5, s - 3, s - 3);
     }, false)
   );
 }
@@ -1232,8 +1301,11 @@ export function configureBlastMeshVariant(mesh, dirIdx = -1, isEnd = false) {
 }
 
 /* ============================================================================
- * 4. 初代忠実 地形（ハードブロック・1メッシュ3段ソフトレンガ・木製縦格子扉・プレッシャーブロック）
+ * 4. 初代忠実 地形（ハードブロック・1メッシュ3段ソフトレンガ・開閉木製ドア＆階段・プレッシャーブロック）
  * ========================================================================== */
+
+/** 案B2 出口の扉：奥側ヒンジ開錠時の目標角度（約68度・隣マス干渉 0.000u・階段 100% 露出） */
+const DOOR_OPEN_ANGLE_RAD = -1.18;
 
 /**
  * 4a) 初代グレーベベル・ハードブロック用共有マテリアル取得（InstancedMesh 1本＆落下ブロック共用）
@@ -1303,120 +1375,122 @@ export function createSoftBrickMesh(brickHex = 0xdedad2) {
 }
 
 /**
- * 5) 初代クラシック木製縦格子ドアメッシュ生成（封印中＝木製ドア / 開錠＝黄金エメラルド発光＋緑光柱）
+ * 5) 初代忠実・案B2 クラシック赤茶6パネル開閉木製ドア＋石造り地下階段メッシュ生成
+ *    - 緑光柱・SFリング・緑色自己発光を完全撤去（半透明オーバードローゼロ）
+ *    - 敵残存中：床にピタッと閉じた初代赤茶6パネル木製ドア
+ *    - 敵全滅時：奥側ヒンジ（door-leaf-pivot）で木製ドア板が奥へパカッと開き（-1.18 rad）、地下階段が出現
  * @returns {THREE.Group}
  */
 export function createDoorMesh() {
   const group = new THREE.Group();
   group.name = 'exit-door';
 
-  // 外枠こげ茶木フレーム
+  // 1) 外枠こげ茶木フレーム
   const frameGeo = getSharedBoxGeo(0.86, 0.08, 0.86);
-  const frameMat = getSharedStandardMat('door_frame_wood', {
-    color: 0x451a03,
+  const frameMat = getSharedStandardMat('door_frame_wood_v2', {
+    color: 0x3b1502,
     roughness: 0.78,
-    metalness: 0.08
+    metalness: 0.06
   });
   const frame = new THREE.Mesh(frameGeo, frameMat);
+  frame.name = 'door-frame';
   frame.position.y = 0.04;
   frame.receiveShadow = true;
   group.add(frame);
 
-  // 中央木製縦格子ドア板（開錠時に黄金エメラルド発光へ切替）
-  const panelGeo = getSharedBoxGeo(0.74, 0.10, 0.74);
-  const panelLockedMat = getSharedStandardMat('door_wood_locked', {
+  // 2) 床下のクラシック石造り地下階段プレーン（開錠時にドア板が開いて露出）
+  const stairsGeo = getSharedGeometry('door_stairs_plane', () => {
+    const g = new THREE.PlaneGeometry(0.74, 0.74);
+    g.rotateX(-Math.PI / 2);
+    return g;
+  });
+  const stairsLockedMat = getSharedStandardMat('door_stairs_locked', {
+    color: 0xffffff,
+    map: getClassicDoorStairsTexture(),
+    emissive: 0x000000,
+    emissiveIntensity: 0.0,
+    roughness: 0.84,
+    metalness: 0.04
+  });
+  const stairs = new THREE.Mesh(stairsGeo, stairsLockedMat);
+  stairs.name = 'door-stairs';
+  stairs.position.y = 0.083;
+  stairs.receiveShadow = true;
+  group.add(stairs);
+
+  // 3) 奥側ヒンジピボット（z = -0.37 基準で奥側へ立ち上がり、57度カメラから階段を 100% 露出）
+  const leafPivot = new THREE.Group();
+  leafPivot.name = 'door-leaf-pivot';
+  leafPivot.position.set(0, 0.095, -0.37);
+
+  const panelGeo = getSharedBoxGeo(0.74, 0.044, 0.74);
+  const panelWoodMat = getSharedStandardMat('door_wood_classic_6panel', {
     color: 0xffffff,
     map: getClassicDoorTexture(),
     emissive: 0x000000,
     emissiveIntensity: 0.0,
-    roughness: 0.68,
-    metalness: 0.08
+    roughness: 0.66,
+    metalness: 0.06
   });
-  const panel = new THREE.Mesh(panelGeo, panelLockedMat);
+  const panel = new THREE.Mesh(panelGeo, panelWoodMat);
   panel.name = 'door-panel';
-  panel.position.y = 0.055;
-  group.add(panel);
+  panel.position.set(0, 0.022, 0.37);
+  panel.castShadow = true;
+  panel.receiveShadow = true;
+  leafPivot.add(panel);
+  group.add(leafPivot);
 
-  // 周囲ステータスグローリング（封印時は控えめ赤・開錠時は鮮烈エメラルド回転）
-  const rimGeo = getSharedGeometry('door_status_ring', () => {
-    const g = new THREE.TorusGeometry(0.44, 0.036, 8, 24);
-    g.rotateX(Math.PI / 2);
-    return g;
-  });
-  const rimLockedMat = getSharedBasicMat('door_rim_locked', {
-    color: 0xf43f5e,
-    transparent: true,
-    opacity: 0.48
-  });
-  const rim = new THREE.Mesh(rimGeo, rimLockedMat);
-  rim.name = 'door-rim';
-  rim.position.y = 0.11;
-  group.add(rim);
-
-  // 開錠時のみ立ち上がるエメラルド光の柱
-  const pillarGeo = getSharedCylinderGeo(0.32, 0.38, 2.6, 16);
-  const pillarMat = getSharedBasicMat('door_light_pillar', {
-    color: 0x34d399,
-    transparent: true,
-    opacity: 0.34,
-    depthWrite: false
-  });
-  const pillar = new THREE.Mesh(pillarGeo, pillarMat);
-  pillar.name = 'door-pillar';
-  pillar.position.y = 1.38;
-  pillar.visible = false;
-  group.add(pillar);
+  group.userData.doorRefs = {
+    leafPivot,
+    panel,
+    stairs
+  };
+  group.userData.isOpen = false;
+  group.userData.targetOpenAngle = 0;
 
   return group;
 }
 
 /**
- * 出口の扉の封印（クラシック木製）／開錠（黄金エメラルド発光＋緑光柱）ビジュアルを共有マテリアルで即時切替
+ * 出口の扉の封印（閉じた初代赤茶6パネル木製ドア）／開錠（奥へ開いて地下階段露出）状態を更新
  * @param {THREE.Group|null} doorGroup
  * @param {boolean} isOpen
+ * @param {boolean} [immediate=false] true で開閉アニメせず目標角度へ即時スナップ（初期構築・WebGL復帰用）
  */
-export function applyDoorVisualState(doorGroup, isOpen) {
+export function applyDoorVisualState(doorGroup, isOpen, immediate = false) {
   if (!doorGroup) return;
-  const panel = doorGroup.getObjectByName('door-panel');
-  const rim = doorGroup.getObjectByName('door-rim');
-  const pillar = doorGroup.getObjectByName('door-pillar');
+  const open = Boolean(isOpen);
+  const targetAngle = open ? DOOR_OPEN_ANGLE_RAD : 0;
 
-  if (panel) {
-    panel.material = isOpen
-      ? getSharedStandardMat('door_wood_open', {
+  doorGroup.userData.isOpen = open;
+  doorGroup.userData.targetOpenAngle = targetAngle;
+
+  const refs = doorGroup.userData && doorGroup.userData.doorRefs;
+  const leafPivot = (refs && refs.leafPivot) || doorGroup.getObjectByName('door-leaf-pivot');
+  const stairs = (refs && refs.stairs) || doorGroup.getObjectByName('door-stairs');
+
+  if (leafPivot && immediate) {
+    leafPivot.rotation.x = targetAngle;
+  }
+
+  if (stairs) {
+    stairs.material = open
+      ? getSharedStandardMat('door_stairs_open', {
           color: 0xffffff,
-          map: getClassicDoorTexture(),
-          emissive: 0x34d399,
-          emissiveIntensity: 0.62,
-          roughness: 0.35,
-          metalness: 0.15
+          map: getClassicDoorStairsTexture(),
+          emissive: 0xfef08a,
+          emissiveIntensity: 0.12,
+          roughness: 0.78,
+          metalness: 0.04
         })
-      : getSharedStandardMat('door_wood_locked', {
+      : getSharedStandardMat('door_stairs_locked', {
           color: 0xffffff,
-          map: getClassicDoorTexture(),
+          map: getClassicDoorStairsTexture(),
           emissive: 0x000000,
           emissiveIntensity: 0.0,
-          roughness: 0.68,
-          metalness: 0.08
+          roughness: 0.84,
+          metalness: 0.04
         });
-  }
-
-  if (rim) {
-    rim.material = isOpen
-      ? getSharedBasicMat('door_rim_open', {
-          color: 0x6ee7b7,
-          transparent: true,
-          opacity: 0.96
-        })
-      : getSharedBasicMat('door_rim_locked', {
-          color: 0xf43f5e,
-          transparent: true,
-          opacity: 0.48
-        });
-  }
-
-  if (pillar) {
-    pillar.visible = Boolean(isOpen);
   }
 }
 

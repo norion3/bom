@@ -1,13 +1,15 @@
 /**
  * input.js
- * @version v2.1 (Free-Position Floating Virtual Joystick with Dynamic Anchor 26px Follow, UI Exclusion & Zero-Reflow GPU Translate3d - Phase V9)
+ * @version v2.2 (Smart Diagonal Assist: Wide ±26-Deg Cardinal Sector, ±6-Deg Hysteresis Corner Pre-Turn & Primary-Axis Dot Feedback - Phase G4)
  * @changes
- *   - 固定 #jog-zone 依存を撤廃し、画面上の固定ボタン（#btn-bomb / #btn-remote / #utility-dock / #btn-debug）・メニュー・モーダル・ロビー・待機室・入力欄・HUD上端以外の任意位置から操作開始できるフリー位置フローティング仮想ジョイスティック（#app-root バブリング受理＋#jog-base GPU translate3d 配置）へ刷新
- *   - 片手持ち（右手親指）での軽快な操作と180度急反転を両立するため、視覚最大半径 26px／有効半径 22px の動的アンカー追従（visualMaxRadius 超過分だけアンカー中心を指へ滑らか追従）を実装し、ドラッグ中の同期リフローを 0 回へ維持
- *   - 除外UIやテキスト入力・デバッグ・ロビー上のタッチでは preventDefault() を一切呼ばず、有効なジョグ開始および追跡中タッチのみ遮断する安全ガードと、A/Bボタン指IDとの独立3指追跡・幽霊タッチ自己修復・550ms ゴーストマウス遮断・PCキーボード操作・中断安全キャンセルを完全維持
- *   - ヘッダーへ @history 来歴セクションを追加
+ *   - 仮想ジョイスティックの方向変換を従来の軸別デッドゾーン（±0.14 ≒ ±8°）から、ボンバーマン専用「角度3ゾーン＋ヒステリシス制御」へ刷新
+ *   - 上下左右の中心から ±26°（合計 52° 幅）のワイド純4方向セクター（副軸 0）を導入し、片手親指の自然な傾きによる直進中の誤曲がりを 0% 化
+ *   - 斜めコーナー予約ゾーン（26°〜64°）へ 45° 境界の ±6° ヒステリシス（39° / 51°・180°急反転は遊び 0° で即反応）および副軸曲がり予約出力（0.50 × mag）を導入し、45° 境界チャタリングを撲滅しつつ physics.js (Phase G5) の先行角曲がり・100%フルスピード滑走と連携
+ *   - ジョグ操作時の4方向ドット点灯（setJogDotsState）を確定した主軸方向ベースへ更新し、現在の主進行方向を直感的にフィードバック
+ *   - 上記斜めスマート補正以外のフリー位置動的アンカー追従（26px）・UI除外・ゼロリフローGPU translate3d・A/Bボタン独立3指追跡・幽霊タッチ自己修復・PCキーボード操作・中断安全キャンセルは v2.1 のまま 100% 維持
  *
  * @history
+ *   - v2.1 (Phase V9): 固定 #jog-zone 依存を撤廃し、画面全域フリー位置フローティング仮想ジョイスティック（動的アンカー 26px 追従・UI除外・GPU translate3d ゼロリフロー）へ刷新
  *   - v2.0 (Phase 18): 縦型スクロールボンバーマン用 固定中心ソフト追従ジョグ（±12px）・爆弾A/リモコンB独立マルチタッチ・PCキーボード入力・テキスト入力非干渉＆デバッグ展開遮断・resetInputState() を実装
  *
  * Tier 4 入力モジュール：iOS WebKit 最適化マルチタッチ入力・ジェスチャー遮断・安全キャンセル制御
@@ -30,11 +32,16 @@ import {
  * 1. 定数・内部ステート・ジョグ寸法キャッシュ（ドラッグ中リフロー撲滅：第7章 7.4）
  * ========================================================================== */
 
-/** フローティング仮想ジョグの円形デッドゾーン・軸別デッドゾーン・動的アンカー追従半径（片手親指最適化） */
+/** フローティング仮想ジョグの円形デッドゾーン・動的アンカー追従半径（片手親指最適化） */
 const JOG_DEADZONE_PX = 4.0;
-const JOG_AXIS_DEADZONE = 0.14;
 const JOG_VISUAL_MAX_RADIUS_PX = 26.0;
 const JOG_EFFECTIVE_RADIUS_PX = 22.0;
+
+/** ボンバーマン専用 斜めスマート補正定数（ワイド純4方向 ±26°・45°境界ヒステリシス ±6°・副軸予約比 0.50） */
+const JOG_CARDINAL_HALF_ANGLE_DEG = 26.0;
+const JOG_HYSTERESIS_DEG = 6.0;
+const JOG_SECONDARY_RATIO = 0.50;
+const RAD_TO_DEG = 180 / Math.PI;
 
 /** フローティングジョグ開始を除外する UI 要素セレクタ（ボタン・モーダル・メニュー・入力欄） */
 const FLOATING_JOG_EXCLUDE_SELECTOR =
@@ -59,11 +66,13 @@ let bombMouseActive = false;
 let remoteTouchId = null;
 let remoteMouseActive = false;
 
-/** フローティングジョグの動的アンカー中心座標（CSS px）および現在方向出力 */
+/** フローティングジョグの動的アンカー中心座標（CSS px）・現在方向出力・ヒステリシス主軸保持 */
 let jogAnchorX = 0;
 let jogAnchorY = 0;
 let jogMoveX = 0;
 let jogMoveY = 0;
+/** 現在ロックされている主軸（'x' | 'y' | null：45°境界チャタリング抑止用・180°反転には遊び 0°） */
+let jogPrimaryAxis = null;
 
 /** ジョグ寸法キャッシュ（リサイズ時および未初期化時のみ更新・毎タッチ同期リフロー撤廃） */
 const jogMetricsCache = {
@@ -129,19 +138,7 @@ function shouldIgnoreFloatingJogStart(target, clientY) {
 }
 
 /**
- * 単位正方形成分へ軸別クロストーク・デッドゾーン（±0.14）を適用し [0..1] へ再正規化
- * @param {number} v -1..+1
- * @returns {number}
- */
-function applyAxisDeadzone(v) {
-  const av = Math.abs(v);
-  if (av <= JOG_AXIS_DEADZONE) return 0;
-  const scaled = (av - JOG_AXIS_DEADZONE) / (1 - JOG_AXIS_DEADZONE);
-  return v < 0 ? -scaled : scaled;
-}
-
-/**
- * 仮想ジョグ値とキーボード値から最終的な inputState.moveX / moveY を同期
+ * 仮想ジョグ値とキーボード値から最終的な inputState.moveX / moveY と4方向ドット表示を同期
  */
 function syncDirectionalInput() {
   if (!canAcceptGameplayInput()) {
@@ -153,8 +150,9 @@ function syncDirectionalInput() {
 
   let mx = 0;
   let my = 0;
+  const usingJog = jogTouchId !== null || jogMouseActive;
 
-  if (jogTouchId !== null || jogMouseActive) {
+  if (usingJog) {
     mx = jogMoveX;
     my = jogMoveY;
   } else {
@@ -166,7 +164,19 @@ function syncDirectionalInput() {
 
   inputState.moveX = clamp(safeFinite(mx, 0), -1, 1);
   inputState.moveY = clamp(safeFinite(my, 0), -1, 1);
-  setJogDotsState(inputState.moveX, inputState.moveY);
+
+  // ジョグ操作時は確定した主軸ドットを明瞭に点灯させ、指先と主進行方向の一致感を高める
+  if (usingJog) {
+    if (jogPrimaryAxis === 'x') {
+      setJogDotsState(inputState.moveX, 0);
+    } else if (jogPrimaryAxis === 'y') {
+      setJogDotsState(0, inputState.moveY);
+    } else {
+      setJogDotsState(0, 0);
+    }
+  } else {
+    setJogDotsState(inputState.moveX, inputState.moveY);
+  }
 }
 
 /* ============================================================================
@@ -199,7 +209,7 @@ export function refreshInputRects() {
 }
 
 /* ============================================================================
- * 4. フローティング仮想ジョグ操作（動的アンカー 26px 追従・GPU translate3d 専用）
+ * 4. フローティング仮想ジョグ操作（動的アンカー 26px 追従・斜めスマート補正・GPU translate3d 専用）
  * ========================================================================== */
 
 /**
@@ -230,7 +240,13 @@ function applyJogBaseTransform() {
 }
 
 /**
- * 動的アンカー基準で方向・強度およびベース追従を計算適用（同期リフロー 0 回）
+ * 動的アンカー基準で方向・強度（斜めスマート補正）およびベース追従を計算適用（同期リフロー 0 回）
+ * - ① 円形デッドゾーン (4.0px) 判定
+ * - ② 完全リニア強度正規化 (mag: 0..1)
+ * - ③ 第1象限折りたたみ角度 qAngle ∈ [0°, 90°] による3ゾーン判定：
+ *      - qAngle <= 26°  : ワイド純水平セクター（副軸 0・親指ブレ完全吸収）
+ *      - qAngle >= 64°  : ワイド純垂直セクター（副軸 0・親指ブレ完全吸収）
+ *      - 26° < qAngle < 64° : 斜めコーナー予約ゾーン（±6° ヒステリシスで主軸 1.0×mag、副軸 0.50×mag・180°急反転は遊び 0°）
  * @param {number} clientX
  * @param {number} clientY
  */
@@ -277,8 +293,9 @@ function updateJogFromClientPoint(clientX, clientY) {
     uiRefs.jogKnob.style.transform = `translate3d(calc(-50% + ${rdx}px), calc(-50% + ${rdy}px), 0)`;
   }
 
-  // 厳格計算順序：①円形デッドゾーン(4.0px) → ②完全リニア正規化(m^1.0) → ③正方形連続写像 → ④軸別デッドゾーン(±0.14) → ⑤大きさ乗算
+  // 斜めスマート補正パイプライン
   if (dist <= JOG_DEADZONE_PX) {
+    jogPrimaryAxis = null;
     jogMoveX = 0;
     jogMoveY = 0;
   } else {
@@ -286,18 +303,44 @@ function updateJogFromClientPoint(clientX, clientY) {
     const clampedDist = Math.min(dist, effectiveRadius);
     const mag = clamp((clampedDist - JOG_DEADZONE_PX) / effectiveSpan, 0, 1);
 
-    const invDist = 1 / Math.max(0.0001, dist);
-    const nx = dx * invDist;
-    const ny = -dy * invDist; // 上が +1
-    const maxAxis = Math.max(Math.abs(nx), Math.abs(ny));
-    const sx = maxAxis > 0.0001 ? nx / maxAxis : 0;
-    const sy = maxAxis > 0.0001 ? ny / maxAxis : 0;
+    const nx = dx;
+    const ny = -dy; // 上方向が +1
+    const signX = nx >= 0 ? 1 : -1;
+    const signY = ny >= 0 ? 1 : -1;
+    const qAngleDeg = Math.atan2(Math.abs(ny), Math.abs(nx)) * RAD_TO_DEG;
 
-    const ax = applyAxisDeadzone(sx);
-    const ay = applyAxisDeadzone(sy);
+    if (qAngleDeg <= JOG_CARDINAL_HALF_ANGLE_DEG) {
+      // ワイド純水平セクター（左右 ±26°）：副軸完全ゼロで直進ブレを防止
+      jogPrimaryAxis = 'x';
+      jogMoveX = clamp(signX * mag, -1, 1);
+      jogMoveY = 0;
+    } else if (qAngleDeg >= (90.0 - JOG_CARDINAL_HALF_ANGLE_DEG)) {
+      // ワイド純垂直セクター（上下 ±26°）：副軸完全ゼロで直進ブレを防止
+      jogPrimaryAxis = 'y';
+      jogMoveX = 0;
+      jogMoveY = clamp(signY * mag, -1, 1);
+    } else {
+      // 斜めコーナー予約ゾーン（26°〜64°）：45°境界 ±6° ヒステリシスで主軸決定（180°反転は signX/signY 即時反映で遊び 0°）
+      if (jogPrimaryAxis === 'x') {
+        if (qAngleDeg > (45.0 + JOG_HYSTERESIS_DEG)) {
+          jogPrimaryAxis = 'y';
+        }
+      } else if (jogPrimaryAxis === 'y') {
+        if (qAngleDeg < (45.0 - JOG_HYSTERESIS_DEG)) {
+          jogPrimaryAxis = 'x';
+        }
+      } else {
+        jogPrimaryAxis = qAngleDeg <= 45.0 ? 'x' : 'y';
+      }
 
-    jogMoveX = clamp(ax * mag, -1, 1);
-    jogMoveY = clamp(ay * mag, -1, 1);
+      if (jogPrimaryAxis === 'x') {
+        jogMoveX = clamp(signX * mag, -1, 1);
+        jogMoveY = clamp(signY * JOG_SECONDARY_RATIO * mag, -1, 1);
+      } else {
+        jogMoveX = clamp(signX * JOG_SECONDARY_RATIO * mag, -1, 1);
+        jogMoveY = clamp(signY * mag, -1, 1);
+      }
+    }
   }
 
   syncDirectionalInput();
@@ -314,6 +357,7 @@ function beginJogAt(clientX, clientY) {
   }
   jogAnchorX = safeFinite(clientX, 0);
   jogAnchorY = safeFinite(clientY, 0);
+  jogPrimaryAxis = null;
   jogMoveX = 0;
   jogMoveY = 0;
 
@@ -333,6 +377,7 @@ function beginJogAt(clientX, clientY) {
 function cancelJog() {
   jogTouchId = null;
   jogMouseActive = false;
+  jogPrimaryAxis = null;
   jogMoveX = 0;
   jogMoveY = 0;
   resetJogVisual(false);
@@ -416,6 +461,7 @@ function cancelRemote() {
 export function resetInputState() {
   jogTouchId = null;
   jogMouseActive = false;
+  jogPrimaryAxis = null;
   jogMoveX = 0;
   jogMoveY = 0;
 

@@ -1,13 +1,12 @@
 /**
  * player_ctrl.js
- * @version v2.3 (Dual-Axis Footstep, 0.46s GameOver Delay Alignment & Solo Secret Bonus Tracking/Pickup - Phase F7)
+ * @version v2.4 (Actual-Velocity Facing Alignment to Eliminate Diagonal Wall-Slide Crab-Walk - Phase G6)
  * @changes
- *   - 歩行足音呼び出しを移動方向（縦/横）連動の sound.playStep(isVertical) へ更新し、audio.js (v2.3) の横ポコポコ／縦ピコピコ2音表現と統合
- *   - ゲームオーバー確定時の sound.playGameOver(0.26) を sound.playGameOver(0.46) へ調整し、audio.js (v2.3) の 0.42s 強烈破裂ミス音との音被りを完全解消
- *   - ソロ通常面限定シークレットボーナスの可視帯優先安全出現ヘルパー trySpawnStageSecret()（Phase F8 entity.js からも循環参照ゼロで共用）、条件トラッキング（B MARK: 敵生存中の露出扉通過 / GODDESS: 敵全滅後の四隅3箇所踏破 / FIZZ CAN: 扉通過後3秒連続走行）、および取得処理（markCurrentStageSecretClaimed() による無限稼ぎ封鎖・スコア加算・専用ジングル＆演出）を統合
- *   - 上記3点以外のソロ/マルチ移動・爆弾/リモコン予測同期・CPUボット・敗者アイテムドロップ・被弾/クリア遷移は v2.2 のまま 100% 維持
+ *   - updatePlayer() 内のローカル自機向き更新を刷新し、移動中（actualSpeed > 0.35）は生入力ではなく実移動方向 Math.atan2(lp.vx, lp.vz) へ lp.rotY および lp.facingDir を追従させ、斜め先行入力による壁沿い滑走時のカニ歩きを完全解消（壁へ押し付けて静止しているときのみ入力方向へ追従）
+ *   - 上記向き整合以外の縦横2音足音・0.46sゲームオーバー遅延・ソロシークレットボーナス追跡＆取得・爆弾/リモコン予測同期・CPUボット・敗者アイテムドロップ・被弾/クリア遷移は v2.3 のまま 100% 維持
  *
  * @history
+ *   - v2.3 (Phase F7): 移動方向連動の縦横2音足音 sound.playStep(isVertical)・ゲームオーバー開始遅延 0.26 → 0.46 調整・ソロ通常面限定シークレットボーナス出現ヘルパー trySpawnStageSecret() ＆行動条件追跡（B MARK / GODDESS / FIZZ CAN）＆取得処理を統合
  *   - v2.2 (Phase C7): マルチプレイでホスト自機（hurtPlayer）またはホスト管理CPU（hurtPlayerSlot）が撃破された際、world.js の dropDefeatedPlayerItems() で永続強化アイテム（最大3個）を盤面ドロップするよう統合
  *   - v2.1 (Phase 29): Stage B マルチプレイのスロット不変制御（getLocalPlayer）・ホスト管理CPUボット（updateMultiCpuBots）・350ms予測爆弾/リモコン同期・対人自己判定主義被弾申告（hurtPlayer / hurtPlayerSlot）を実装
  *   - v2.0 (Phase 11): 縦型スクロールボンバーマン専用の X-Z グリッド移動（0.40u 自動コーナースライド・0.83u 爆弾脱出）、爆弾設置/リモコンFIFO、初代8アイテム、GOD MODE、扉クリア・ボーナス面・50面ED・ゲームオーバー遷移を実装
@@ -1186,10 +1185,18 @@ export function updatePlayer(dt) {
     // 爆弾設置直後の脱出判定更新（0.83u 離脱で再侵入ブロック有効化）
     updateBombPassThroughMasks(lp);
 
-    // 4) 向き・縦横2音コツコツ歩行足音・モーション＆表情モーフ同期
+    // 4) 向き（移動中は実移動方向へ追従して壁沿い滑走時のカニ歩き完全解消・静止時のみ入力方向）・縦横2音足音・モーション＆モーフ同期
     const actualSpeed = Math.hypot(lp.vx, lp.vz);
     const inputMag = Math.hypot(mx, inputZ);
-    if (inputMag > 0.14) {
+    if (actualSpeed > 0.35) {
+      const targetAngle = Math.atan2(lp.vx, lp.vz);
+      lp.rotY = expLerpAngle(lp.rotY, targetAngle, 18, safeDt);
+      if (Math.abs(lp.vx) >= Math.abs(lp.vz)) {
+        lp.facingDir = lp.vx > 0 ? 3 : 2;
+      } else {
+        lp.facingDir = lp.vz < 0 ? 0 : 1;
+      }
+    } else if (inputMag > 0.14) {
       const targetAngle = Math.atan2(mx, inputZ);
       lp.rotY = expLerpAngle(lp.rotY, targetAngle, 18, safeDt);
       if (Math.abs(mx) >= Math.abs(inputZ)) {
