@@ -1,11 +1,14 @@
 /**
  * net_handlers.js
- * @version v2.1 (3-Variant Cross Blast Alignment for Guest Remote Detonation - Phase U5)
+ * @version v2.2 (Multi Host Guest-Hit Permanent Item Drop & Guest Enemy Spin-Out Death Visual Alignment - Phase C8)
  * @changes
- *   - ゲスト側 replayRemoteDetonation() 内の acquireBlastMesh(wx, wz) 呼び出しを acquireBlastMesh(wx, wz, cellInfo.dirIdx, cellInfo.isEnd) へ更新し、マルチプレイ時でもホスト・ゲスト双方で中心クロスハブ／中間連続丸みビーム／先端丸み穂先チップの3種十字火炎が完全一致するよう整合
- *   - ヘッダーへ @history 来歴セクションを追加（上記爆風バリアント連動以外の全通信ハンドラ・予測ロールバック・補間・209bit盤面復元・チャット弾幕受信ロジックは v2.0 のまま 100% 維持）
+ *   - world.js (v2.3) から startEnemyDeathAnimation() および循環参照ゼロの dropDefeatedPlayerItems() をインポート
+ *   - ゲスト側 onEnemiesSync() で敵撃破（!de.alive）を受信した際の 3D メッシュ処理を removeEntityMesh() から startEnemyDeathAnimation(target.mesh) へ接続し、ホスト側と同一のスピン吹っ飛び演出（0.30s）へ統一
+ *   - マルチ・ホスト側でゲストからの被弾申告（onPlayerHit）を受信した際、ホスト権威で dropDefeatedPlayerItems(vSlot) を呼び出して所持中の永続強化アイテム（最大3個）を周囲空きマスへドロップするよう統合（全4スロット人間・CPU間のアイテム奪い合いを完全整合）
+ *   - 上記2点の統合以外の3種十字爆風バリアント連動・350ms予測爆弾ロールバック・補間・209bit盤面復元・チャット弾幕受信ロジックは v2.1 のまま 100% 維持
  *
  * @history
+ *   - v2.1 (Phase U5): ゲスト側 replayRemoteDetonation() の acquireBlastMesh() へ (cellInfo.dirIdx, cellInfo.isEnd) を追加して3種十字爆風バリアントをホスト側と完全整合
  *   - v2.0 (Phase 26): 縦型スクロールボンバーマン専用マルチ受信ハンドラ一元結線・リモートプレイヤー＆敵補間・ホスト権威 BOMB_REQ / REMOTE_REQ 検証＆ゲスト 350ms 予測爆弾ロールバック・起爆リモート再現・残り時間 tl 平滑同期・Late Join 209bit盤面復元・対人自己判定被弾申告・1〜4位決着受信・4色連動チャット弾幕受信を実装
  *
  * Tier 3 通信モジュール：マルチプレイ全受信パケットのゲーム世界反映・予測ロールバック・補間エンジン
@@ -60,6 +63,8 @@ import {
   releaseBombMesh,
   acquireBlastMesh,
   destroySoftBrickVisual,
+  startEnemyDeathAnimation,
+  dropDefeatedPlayerItems,
   spawnEnemyEntity,
   spawnItemEntity,
   revealItemVisual,
@@ -902,7 +907,10 @@ export function setupNetworkHandlers(ctx = {}) {
         if (!de.alive) {
           if (foundIdx !== -1) {
             const target = entities.enemies[foundIdx];
-            if (target.mesh) removeEntityMesh(target.mesh);
+            if (target.mesh) {
+              startEnemyDeathAnimation(target.mesh);
+              target.mesh = null;
+            }
             target.alive = false;
             swapRemoveAt(entities.enemies, foundIdx);
           }
@@ -1018,6 +1026,12 @@ export function setupNetworkHandlers(ctx = {}) {
       if (vGroup) vGroup.visible = false;
 
       spawnParticles(victim.x, 0.55, victim.z, 0xf43f5e, 16, 5.2);
+
+      // ホスト権威で撃破されたゲストプレイヤーの永続強化アイテム（最大3個）を周囲空きマスへドロップ
+      if (NetworkManager.isHost) {
+        dropDefeatedPlayerItems(vSlot);
+      }
+
       const victimInfo = resolveSlotIdentity(vSlot);
 
       if (kSlot >= 0 && kSlot !== vSlot) {

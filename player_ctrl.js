@@ -1,14 +1,13 @@
 /**
  * player_ctrl.js
- * @version v2.1 (Stage B Multi-Player Slot-Invariant Control, Host CPU Bots, 350ms Predictive Bomb/Remote Sync & PvP Hit Reporting - Phase 29)
+ * @version v2.2 (Multi-Player Defeated Host & CPU Permanent Item Drop Integration - Phase C7)
  * @changes
- *   - ソロモード（gameState.mode === 'solo'）の全挙動（移動・爆弾/リモコン・8アイテム・GOD MODE・残機・扉クリア・50面ED・ボーナス面・GRAVITY公式スコア確定瞬間1回送信）を v2.0 のまま 100% 維持
- *   - マルチモード（gameState.mode === 'multi'）向けのスロット不変ローカル自機取得 getLocalPlayer() を追加し、スロット 0..3 いずれでも自機入力・3Dロボット同期・アニメーション・爆弾設置/リモコン起爆が正常動作するよう拡張
- *   - ゲスト端末の爆弾設置に 350ms 予測配置（allocateBombReqId / registerPredictedBomb）＋ NetworkManager.sendBombReq() 送信、ホスト端末の即時確定ブロードキャスト（sendBombAck）、およびゲストのリモコン FIFO 起爆要求（sendRemoteReq）を結線
- *   - 対人自己判定主義に基づくマルチ被弾申告（NetworkManager.sendPlayerHit / forceImmediateSync・マルチ観戦継続・ホスト決着チェック通知）、ホスト管理CPU用被弾API（hurtPlayerSlot）、およびアイテム取得同期（NetworkManager.sendItemPick / NetBroadcaster.sendItemPick）を実装
- *   - マルチモードかつホスト権威時に空き枠（p.isAI）を安全移動・危険回避・爆弾設置・アイテム取得で自律稼働させる簡易CPUボット制御 updateMultiCpuBots() を実装
+ *   - world.js (v2.3) から循環参照ゼロのマルチ敗者アイテムドロップ関数 dropDefeatedPlayerItems() をインポート
+ *   - マルチプレイ（gameState.mode === 'multi'）でホスト自機（hurtPlayer）またはホスト管理の空き枠CPUボット（hurtPlayerSlot）が撃破された際、ホスト権威で dropDefeatedPlayerItems() を呼び出して所持中の永続強化アイテム（火力・爆弾・スピード）を最大3個まで周囲空きマスへドロップするよう統合
+ *   - ソロプレイ（gameState.mode === 'solo'）の全挙動および上記以外のマルチ移動・爆弾/リモコン予測同期・CPUボット・被弾申告ロジックは v2.1 のまま 100% 維持
  *
  * @history
+ *   - v2.1 (Phase 29): Stage B マルチプレイのスロット不変制御（getLocalPlayer）・ホスト管理CPUボット（updateMultiCpuBots）・350ms予測爆弾/リモコン同期・対人自己判定主義被弾申告（hurtPlayer / hurtPlayerSlot）を実装
  *   - v2.0 (Phase 11): 縦型スクロールボンバーマン専用の X-Z グリッド移動（0.40u 自動コーナースライド・0.83u 爆弾脱出）、爆弾設置/リモコンFIFO、初代8アイテム、GOD MODE、扉クリア・ボーナス面・50面ED・ゲームオーバー遷移を実装
  *
  * Tier 3 業務モジュール：プレイヤー移動・爆弾設置/リモコン起爆・アイテム取得・CPUボット・被弾/勝敗確定遷移
@@ -72,6 +71,7 @@ import { sound } from './audio.js?v=1';
 import {
   world3D,
   acquireBombMesh,
+  dropDefeatedPlayerItems,
   removeEntityMesh,
   spawnParticles
 } from './world.js?v=1';
@@ -462,7 +462,7 @@ function checkActorItemPickups(actor, isLocalActor) {
 /**
  * ローカルプレイヤーの被弾処理（爆風／敵接触共通）
  * - ソロ時：v2.0 完全互換（5重無敵判定・一時5種消失・残機消費・ミス/ゲームオーバー遷移・GRAVITY公式スコア確定瞬間1回送信）
- * - マルチ時：対人自己判定主義に基づき自機脱落確定＋NetworkManager.sendPlayerHit() 申告（観戦継続）
+ * - マルチ時：対人自己判定主義に基づき自機脱落確定＋ホスト権威アイテムドロップ＋NetworkManager.sendPlayerHit() 申告（観戦継続）
  *
  * @param {'blast'|'enemy'} [reason='enemy']
  * @param {number} [killerSlot=-1] マルチ時の攻撃者スロット（-1: 敵・自爆・環境）
@@ -515,6 +515,11 @@ export function hurtPlayer(reason = 'enemy', killerSlot = -1) {
     spawnParticles(lp.x, 0.55, lp.z, 0xfbbf24, 12, 4.8);
     enqueueFloatText(lp.x, 1.30, lp.z, 'KO!', 'rose');
 
+    // ホスト自機撃破時：所持中の永続強化アイテム（最大3個）を周囲空きマスへドロップ
+    if (NetworkManager.isHost) {
+      dropDefeatedPlayerItems(lp.slot);
+    }
+
     if (NetworkManager.isMultiplayerActive) {
       NetworkManager.sendPlayerHit(safeKiller, reason);
       NetworkManager.forceImmediateSync();
@@ -566,7 +571,7 @@ export function hurtPlayer(reason = 'enemy', killerSlot = -1) {
 /**
  * 指定スロット（ローカル自機またはホスト管理の空き枠CPUボット）への被弾判定・脱落処理
  * - ローカル自機スロットなら hurtPlayer() へ委譲
- * - マルチ・ホスト管理下の CPU ボットならホスト権威で脱落確定し全ゲストへ PLAYER_HIT 通知
+ * - マルチ・ホスト管理下の CPU ボットならホスト権威で脱落確定・永続アイテムドロップし全ゲストへ PLAYER_HIT 通知
  * - 他人間プレイヤーの被弾は対人自己判定主義に従い、相手端末からの申告（onPlayerHit）に委ねる
  *
  * @param {number} slot 0..3
@@ -602,6 +607,9 @@ export function hurtPlayerSlot(slot, reason = 'blast', killerSlot = -1) {
   if (aura) aura.visible = false;
 
   spawnParticles(cpu.x, 0.55, cpu.z, 0xf43f5e, 16, 5.2);
+
+  // ホスト管理CPU撃破時：所持中の永続強化アイテム（最大3個）を周囲空きマスへドロップ
+  dropDefeatedPlayerItems(safeSlot);
 
   const safeKiller = Number.isFinite(killerSlot) && killerSlot !== safeSlot
     ? clamp(Math.floor(killerSlot), -1, MAX_PLAYERS - 1)

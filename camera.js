@@ -1,15 +1,15 @@
 /**
  * camera.js
- * @version v2.1 (Slot-Invariant Local Player Camera Tracking & Zoom Framing Fix - Phase V4)
+ * @version v2.2 (57-Deg Elevation & 0.68u Hard-Wall Framing Tuning for Zero-Clip Fit - Phase C5)
  * @changes
- *   - 循環参照ゼロの resolveLocalPlayer()（world_state.js の players から p.isLocal === true を O(4) 解決、未検出時は player フォールバック）を追加
- *   - computeGameplayTargetLookZ() の縦スクロール追従対象および updateCamera() のクリア／ボーナス終了／エンディング／ミス／ゲームオーバー演出ズーム対象を Slot 0 固定の player から resolveLocalPlayer() へ修正し、マルチプレイ時のゲスト（Slot 1〜3）でも自機を正確に追従するよう改善
- *   - ヘッダーへ @history 来歴セクションを追加（上記以外の68度下端基準5回反復3D透視ソルバー・シェイク減衰・getVisibleZBounds・projectWorldToScreen は v2.0 のまま 100% 維持）
+ *   - constants.js (v2.2) の新カメラ仰角（CAMERA_ELEVATION_DEG = 57）および world.js (v2.3) の新ハード壁高さ（0.68u）に合わせて、WALL_TOP_Y を 0.84 → 0.68、BOARD_EDGE_EXTRA を 0.22 → 0.08、PLAYABLE_PAD_SIDE_PX を 4 → 2 へ最適化し、全機種手前外壁見切れ 0.0px を維持しつつ盤面とロボット表示を拡大
+ *   - 上記3定数およびヘッダー来歴以外の5回反復3D透視ソルバー・スロット不変ローカル自機追従・演出ズーム・シェイク減衰・getVisibleZBounds・projectWorldToScreen は v2.1 のまま 100% 維持
  *
  * @history
+ *   - v2.1 (Phase V4): 循環参照ゼロの resolveLocalPlayer() を追加し、縦スクロール追従対象およびクリア／ミス演出ズーム対象を Slot 0 固定から p.isLocal 基準のスロット不変ローカル自機へ修正
  *   - v2.0 (Phase 9): 縦型スクロールボンバーマン用 68度下端基準5回反復3D透視ソルバー・上方向先行注視縦スクロール追従・演出ズーム・getVisibleZBounds・ゼロアロケーション3D→2D投影を実装
  *
- * Tier 2 機構モジュール：68度縦スクロール自動フィットカメラワーク・演出ズーム制御・3D→2D投影ユーティリティ
+ * Tier 2 機構モジュール：57度縦スクロール自動フィットカメラワーク・演出ズーム制御・3D→2D投影ユーティリティ
  */
 
 import {
@@ -38,7 +38,7 @@ import { world3D } from './world.js?v=1';
  * 1. カメラ定数・内部ステート・事前確保ワークバッファ（GCスパイク根絶）
  * ========================================================================== */
 
-/** 仰角68度の三角関数キャッシュ（通常プレイ用） */
+/** 仰角（CAMERA_ELEVATION_DEG = 57度）の三角関数キャッシュ（通常プレイ用） */
 const ELEV_RAD = THREE.MathUtils.degToRad(CAMERA_ELEVATION_DEG);
 const SIN_ELEV = Math.sin(ELEV_RAD);
 const COS_ELEV = Math.cos(ELEV_RAD);
@@ -47,14 +47,14 @@ const COS_ELEV = Math.cos(ELEV_RAD);
 const CLEAR_ELEV_RAD = THREE.MathUtils.degToRad(44);
 const FAIL_ELEV_RAD = THREE.MathUtils.degToRad(48);
 
-/** 盤面3D境界の物理基準値（外周壁＋土台縁込み） */
-const BOARD_EDGE_EXTRA = 0.22;
-const WALL_TOP_Y = 0.84;
+/** 盤面3D境界の物理基準値（外周壁 0.68u ＋ 最小土台縁込み） */
+const BOARD_EDGE_EXTRA = 0.08;
+const WALL_TOP_Y = 0.68;
 
 /** 実測可視バンド内の基本余白（CSS px） */
 const PLAYABLE_PAD_TOP_PX = 8;
 const PLAYABLE_PAD_BOT_PX = 8;
-const PLAYABLE_PAD_SIDE_PX = 4;
+const PLAYABLE_PAD_SIDE_PX = 2;
 
 const camState = {
   camX: 0,
@@ -116,7 +116,7 @@ function expSmoothFactor(rate, dt) {
 }
 
 /**
- * 仰角68度カメラ（距離 D）において、指定 NDC Y とワールド高さ wy に対応する
+ * 指定仰角カメラ（距離 D）において、指定 NDC Y とワールド高さ wy に対応する
  * 注視点からの Z オフセット（Δ = z - lookZ、手前側が正・奥側が負）を閉形式で算出
  * @param {number} ndcY 目標 NDC Y（+1:上端 / -1:下端）
  * @param {number} wy 対象点のワールド高さ Y
@@ -132,7 +132,7 @@ function solveDeltaZForNdcY(ndcY, wy, dist, tanHalfFov) {
 }
 
 /**
- * 仰角68度カメラにおける点 (wx, wy, lookZ + deltaZ) の視線深度と NDC X を算出
+ * 指定仰角カメラにおける点 (wx, wy, lookZ + deltaZ) の視線深度と NDC X を算出
  * @param {number} wx
  * @param {number} wy
  * @param {number} deltaZ
@@ -147,7 +147,7 @@ function projectEdgeNdcX(wx, wy, deltaZ, dist, tanHalfFov, aspect) {
 }
 
 /* ============================================================================
- * 2. 完全機種非依存・仰角68度 下端基準5回反復3D透視フレーミング計算
+ * 2. 完全機種非依存・仰角57度 下端基準5回反復3D透視フレーミング計算
  * ========================================================================== */
 
 /**
@@ -424,7 +424,7 @@ export function updateCamera(dt) {
   }
 
   // --------------------------------------------------------------------------
-  // C) 通常プレイ ／ タイトル待機（68度見下ろし・縦スクロール滑らか追従・横ブレ 0）
+  // C) 通常プレイ ／ タイトル待機（57度見下ろし・縦スクロール滑らか追従・横ブレ 0）
   // --------------------------------------------------------------------------
   const targetLookZ = computeGameplayTargetLookZ(framing);
   const targetCamY = baseDist * SIN_ELEV;

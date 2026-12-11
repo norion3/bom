@@ -1,17 +1,18 @@
 /**
  * entity.js
- * @version v2.3 (Classic Bomberman 4-Step Crisp Blast Rhythm & 26Hz Det+1 Jagged Phase-Flip Flicker - Phase V6)
+ * @version v2.4 (Enemy Spin-Out Death Visual Hook & Multi-Player Sudden-Death Pressure Block System - Phase C6)
  * @changes
- *   - animateBlastMesh() を初代ボンバーマン実機リズム（4段階キレ：展開突き抜け → 極太ピーク → 中太ホールド → 長さ1.00固定1本線細絞り収束）および約 26Hz の det=+1 ギザギザ交互反転フリッカー（中間/先端: rotation.z = 0/π、中心: rotation.y = 0/π/2）へ刷新
- *   - materials.js (v2.2) の不透明3層上下対称段差ジオメトリ（外<中<芯）と白衝撃リング廃止に完全整合し、heightScale を 0.45〜1.12 に保って全フレームでの段差コントラストと裏面カリングゼロを保証
- *   - 上記 animateBlastMesh() 刷新以外の爆弾起爆・当たり判定・敵8種AI・時間/扉進行・マルチ決着判定・デバッグヘルパー3種は v2.2 のまま 100% 維持
+ *   - updateBlasts() 内の敵撃破時 3D メッシュ処理を removeEntityMesh() から world.js (v2.3) の startEnemyDeathAnimation(en.mesh) へ接続し、論理上の即時撃破・得点・扉開錠タイミングを一切遅らせずにスーパーボンバーマン風の敵やられスピン吹っ飛び演出（0.30s）を適用
+ *   - マルチプレイ専用（gameState.mode === 'multi'）の残り 45 秒以下サドンデス・プレッシャーブロック進行 updateMultiSuddenDeath() を実装（stages.js の buildPressureSpiralCells() に基づく 0.85 秒間隔落下・0.65 秒前の床面赤警告枠予告・timeRemainingSec 基準の決定論的追いつき整合［Late Join / ホスト移譲 / WebGL復帰対応・追加通信量 0 バイト］・対象セル上のレンガ/爆弾/アイテム/敵/自機/CPU 圧壊処理・着地音＆微シェイク）
+ *   - 上記2点の統合以外の初代ギザギザ十字爆風アニメーション・0.05sドミノ誘爆・ソロ50面＆ボーナス面進行・敵8種AI・マルチ180秒決着判定・デバッグヘルパー3種は v2.3 のまま 100% 維持
  *
  * @history
+ *   - v2.3 (Phase V6): animateBlastMesh() を初代ボンバーマン実機リズム（4段階キレ＋約26Hz det=+1 ギザギザ交互位相反転フリッカー＋長さ固定1本線細絞り収束）へ刷新
  *   - v2.2 (Phase U4): 3種3層十字爆風バリアント連動（acquireBlastMesh へ dirIdx / isEnd 渡し）・3フェーズ熱波＆中心衝撃リングアニメ刷新・ヒント系フローティング文字3種（EXIT FOUND! / EXIT OPEN! / TIME UP! PONTAN x10!）撤去を実装
  *   - v2.1 (Phase 30): Stage B マルチプレイ ホスト権威／ゲスト描画分岐・対人自己判定主義（hurtPlayerSlot / killerSlot 伝播）・マルチ敵最寄り追跡・180秒サバイバル/スコア1〜4位決着判定を実装
  *   - v2.0 (Phase 12): 縦型スクロールボンバーマン専用の爆弾・0.05sドミノ誘爆・十字爆風・ソフトレンガ・出口扉・敵8種AI（壁通過リフトアップ・ポンタン炎）・200秒ポンタン襲来・30秒無敵ボーナス面・デバッグ検証ヘルパー3種を実装
  *
- * Tier 3 業務モジュール：爆弾・十字爆風・敵8種AI・扉＆制限時間進行・マルチ決着判定・デバッグ検証アクション管理
+ * Tier 3 業務モジュール：爆弾・十字爆風・敵8種AI・扉＆制限時間進行・マルチ決着＆サドンデス・デバッグ検証アクション管理
  */
 
 import {
@@ -45,7 +46,8 @@ import {
   worldToGridCol,
   worldToGridRow,
   gridIndex,
-  isHardWallCell
+  isHardWallCell,
+  buildPressureSpiralCells
 } from './stages.js?v=1';
 
 import {
@@ -66,6 +68,9 @@ import {
   releaseBlastMesh,
   releaseBombMesh,
   destroySoftBrickVisual,
+  startEnemyDeathAnimation,
+  showPressureWarningVisual,
+  spawnPressureBlockVisual,
   revealDoorVisual,
   setDoorOpenVisual,
   spawnEnemyEntity,
@@ -112,6 +117,19 @@ const BLAST_HIT_HALF = 0.41;
 
 /** 爆風の距離あたり展開ディレイ（秒：火力5先端でも 0.04s ≒ 2.4F で視覚と判定を両立） */
 const BLAST_DIST_DELAY_SEC = 0.008;
+
+/** マルチ・サドンデス プレッシャーブロック定数（残り45秒開始・0.85秒間隔・0.65秒赤警告予告） */
+const SUDDEN_DEATH_START_SEC = 45.0;
+const PRESSURE_DROP_INTERVAL_SEC = 0.85;
+const PRESSURE_WARN_LEAD_SEC = 0.65;
+
+/** サドンデス進行管理ステート（gameState.sessionId 連動で自動リセット） */
+const pressureState = {
+  sessionId: -1,
+  spiralCells: [],
+  droppedCount: 0,
+  warnedIdx: -1
+};
 
 /** 敵AI方向選択用の事前確保候補バッファ（ゼロアロケーション） */
 const _dirCandidates = [0, 0, 0, 0];
@@ -234,6 +252,170 @@ export function checkMultiMatchEnd() {
     return finalizeMultiMatch('survival');
   }
   return false;
+}
+
+/* ============================================================================
+ * 1.6 マルチ専用 サドンデス・プレッシャーブロック進行（残り45秒〜0秒・決定論的同期）
+ * ========================================================================== */
+
+/**
+ * 指定セルへプレッシャーブロックを落下・ハードウォール化し、セル上の全対象（レンガ/爆弾/アイテム/敵/自機/CPU）を圧壊処理する
+ * @param {number} col
+ * @param {number} row
+ * @param {boolean} immediate Late Join 等の追いつき設置時は true（落下アニメ・着地音省略）
+ * @param {boolean} isMultiGuest
+ */
+function applyPressureBlockDrop(col, row, immediate, isMultiGuest) {
+  const cols = stageRuntime.cols || 11;
+  const rows = stageRuntime.rows || 19;
+  const idx = gridIndex(col, row, cols);
+  const wx = gridToWorldX(col, cols);
+  const wz = gridToWorldZ(row, rows);
+
+  // 1) 既存ソフトレンガを除去し、ハードウォールへ確定変換
+  if (stageRuntime.grid[idx] === CELL_TYPE.SOFT_BRICK) {
+    stageRuntime.softBrickCount = Math.max(0, stageRuntime.softBrickCount - 1);
+    destroySoftBrickVisual(col, row);
+  }
+  stageRuntime.grid[idx] = CELL_TYPE.HARD_WALL;
+
+  // 2) 3D 落下ハードブロック配置＆着地フィードバック
+  spawnPressureBlockVisual(col, row, immediate);
+  if (!immediate) {
+    sound.playBrickBreak(`pblock_${col}_${row}`);
+    gameState.shakeTimer = Math.max(gameState.shakeTimer, 0.08);
+  }
+
+  // 3) 対象セル上の生存爆弾を圧壊消去
+  for (let i = entities.bombs.length - 1; i >= 0; i--) {
+    const b = entities.bombs[i];
+    if (!b || !b.alive) continue;
+    if (b.col === col && b.row === row) {
+      b.alive = false;
+      if (b.mesh) {
+        releaseBombMesh(b.mesh);
+        b.mesh = null;
+      }
+      swapRemoveAt(entities.bombs, i);
+    }
+  }
+
+  // 4) 対象セル上の未回収アイテムを圧壊消去
+  for (let i = 0; i < entities.items.length; i++) {
+    const it = entities.items[i];
+    if (!it || it.collected || it.destroyed) continue;
+    if (it.col === col && it.row === row) {
+      it.destroyed = true;
+      if (it.mesh) {
+        removeEntityMesh(it.mesh);
+        it.mesh = null;
+      }
+    }
+  }
+
+  // 5) 対象セル上の生存敵を圧死消去（ホスト権威のみ）
+  if (!isMultiGuest) {
+    for (let e = entities.enemies.length - 1; e >= 0; e--) {
+      const en = entities.enemies[e];
+      if (!en || !en.alive) continue;
+      if (
+        (en.col === col && en.row === row) ||
+        circleIntersectsSquareXZ(en.x, en.z, ENEMY_HIT_RADIUS * 0.75, wx, wz, 0.44)
+      ) {
+        en.alive = false;
+        if (en.mesh) {
+          startEnemyDeathAnimation(en.mesh);
+          en.mesh = null;
+        }
+        swapRemoveAt(entities.enemies, e);
+      }
+    }
+  }
+
+  // 6) ローカル自機との圧死判定（対人自己判定主義・reason='enemy' で耐火所持中でも確実に圧死）
+  const lp = getLocalPlayer();
+  if (lp && lp.alive && !lp.isDead) {
+    if (
+      (lp.col === col && lp.row === row) ||
+      circleIntersectsSquareXZ(lp.x, lp.z, PLAYER_RADIUS * 0.72, wx, wz, 0.44)
+    ) {
+      hurtPlayerSlot(lp.slot, 'enemy', -1);
+      if (gameState.phase !== 'playing') return;
+    }
+  }
+
+  // 7) マルチ・ホスト権威：ホスト管理下の空き枠CPUボットの圧死判定
+  if (NetworkManager.isHost) {
+    for (let s = 0; s < MAX_PLAYERS; s++) {
+      const cpu = players[s];
+      if (!cpu || !cpu.active || !cpu.isAI || !cpu.alive || cpu.isDead) continue;
+      if (
+        (cpu.col === col && cpu.row === row) ||
+        circleIntersectsSquareXZ(cpu.x, cpu.z, PLAYER_RADIUS * 0.72, wx, wz, 0.44)
+      ) {
+        hurtPlayerSlot(s, 'enemy', -1);
+        if (gameState.phase !== 'playing') return;
+      }
+    }
+  }
+}
+
+/**
+ * マルチモード残り 45 秒以下のサドンデス・プレッシャーブロックを決定論的に進行させる
+ * ※ホスト・ゲスト双方が timeRemainingSec 基準で同一計算するため、追加通信量 0 バイトで完全同期＆Late Join 自動追いつき対応
+ * @param {boolean} isMulti
+ * @param {boolean} isMultiGuest
+ */
+function updateMultiSuddenDeath(isMulti, isMultiGuest) {
+  if (!isMulti || gameState.phase !== 'playing') return;
+
+  const curSession = Math.floor(safeFinite(gameState.sessionId, 0));
+  if (pressureState.sessionId !== curSession) {
+    pressureState.sessionId = curSession;
+    pressureState.spiralCells = buildPressureSpiralCells(
+      stageRuntime.cols || 11,
+      stageRuntime.rows || 19
+    );
+    pressureState.droppedCount = 0;
+    pressureState.warnedIdx = -1;
+  }
+
+  const remainSec = Math.max(0, safeFinite(gameState.timeRemainingSec, 180));
+  if (remainSec > SUDDEN_DEATH_START_SEC) return;
+
+  const cells = pressureState.spiralCells;
+  if (!cells || cells.length === 0) return;
+
+  const elapsedSD = SUDDEN_DEATH_START_SEC - remainSec;
+  const expectedDrops = clamp(
+    Math.floor(elapsedSD / PRESSURE_DROP_INTERVAL_SEC),
+    0,
+    cells.length
+  );
+
+  // 1) 落下時刻到達分を決定論的に順次実行（Late Join 等で2個以上遅れている場合は即時設置で追いつき）
+  while (pressureState.droppedCount < expectedDrops) {
+    const idx = pressureState.droppedCount;
+    pressureState.droppedCount += 1;
+    const cell = cells[idx];
+    if (!cell) continue;
+    const isCatchUp = (expectedDrops - pressureState.droppedCount) >= 2;
+    applyPressureBlockDrop(cell.col, cell.row, isCatchUp, isMultiGuest);
+    if (gameState.phase !== 'playing') return;
+  }
+
+  // 2) 次に落下予定の1セルへ 0.65 秒前から床面赤警告枠を表示
+  const nextIdx = pressureState.droppedCount;
+  if (nextIdx < cells.length) {
+    const nextDropElapsed = (nextIdx + 1) * PRESSURE_DROP_INTERVAL_SEC;
+    if (elapsedSD >= (nextDropElapsed - PRESSURE_WARN_LEAD_SEC) && pressureState.warnedIdx < nextIdx) {
+      pressureState.warnedIdx = nextIdx;
+      const nextCell = cells[nextIdx];
+      if (nextCell) {
+        showPressureWarningVisual(nextCell.col, nextCell.row);
+      }
+    }
+  }
 }
 
 /* ============================================================================
@@ -813,7 +995,7 @@ function animateBlastMesh(bl, simTimeSec) {
 }
 
 /**
- * 継続中の全十字爆風を更新（敵撃破＆連鎖倍率・対人自己判定主義プレイヤー被弾・初代実機4段階キレ＆26Hz反転アニメ＆プール返却）
+ * 継続中の全十字爆風を更新（敵撃破＆連鎖倍率＆スピン吹っ飛び演出・対人自己判定主義プレイヤー被弾・初代実機4段階キレ＆26Hz反転アニメ＆プール返却）
  * @param {number} dt 秒
  * @param {boolean} isMulti
  * @param {boolean} isMultiGuest
@@ -862,7 +1044,7 @@ function updateBlasts(dt, isMulti, isMultiGuest) {
           const colorHex = enemyMeta ? enemyMeta.bodyHex : 0xf97316;
 
           if (en.mesh) {
-            removeEntityMesh(en.mesh);
+            startEnemyDeathAnimation(en.mesh);
             en.mesh = null;
           }
           swapRemoveAt(entities.enemies, e);
@@ -1308,7 +1490,7 @@ export function debugDropItemAtPlayer(itemType) {
  * ========================================================================== */
 
 /**
- * 縦型スクロールボンバーマンの時間進行・扉・爆弾・十字爆風・8種敵AIを一括更新
+ * 縦型スクロールボンバーマンの時間進行・サドンデス・扉・爆弾・十字爆風・8種敵AIを一括更新
  * @param {number} dt 秒（固定サブステップ幅）
  */
 export function updateAllEntities(dt) {
@@ -1327,6 +1509,11 @@ export function updateAllEntities(dt) {
 
   updateStageTimeAndDoor(safeDt, inReadyGrace, isMulti, isMultiGuest);
   if (gameState.phase !== 'playing') return;
+
+  if (isMulti && !inReadyGrace) {
+    updateMultiSuddenDeath(isMulti, isMultiGuest);
+    if (gameState.phase !== 'playing') return;
+  }
 
   updateBombs(safeDt, isMulti, isMultiGuest);
   if (gameState.phase !== 'playing') return;

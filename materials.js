@@ -1,13 +1,16 @@
 /**
  * materials.js
- * @version v2.2 (Classic Bomberman Jagged 3-Layer Opaque Cross Blast, Det+1 Flip Support & Uniform 4-Color Robot Emissive - Phase V3)
+ * @version v2.3 (Classic Bomberman Procedural Textures, 16x16 Pixel Item Panels, 1-Mesh Soft Brick, Wooden Door, Pressure Block & Aura Height Tuning - Phase C3)
  * @changes
- *   - createBlastMesh() を初代ボンバーマン忠実の 3D ギザギザ十字火炎（THREE.Shape + ExtrudeGeometry 共有キャッシュ・上下対称段差配置・不透明3層［外炎: 朱赤 #f9411b / 中炎: 山吹オレンジ #fbbf24 / 芯炎: 白熱クリーム #fffbeb］・全バリアント一律3メッシュ・白衝撃リング廃止）へ刷新し、半透明オーバードローを完全排除しつつ det=+1（rotation.z=π / rotation.y=π/2）交互反転フリッカーに対応
- *   - configureBlastMeshVariant(mesh, dirIdx, isEnd) へ向き別微小Yオフセット（中心 +0.006 / 縦 +0.002 / 横 0.000）およびピボット回転・スケール初期化を追加し、十字交差・10連誘爆時の Z ファイティングを完全防止
- *   - paintRobotMaterialInPlace() および createFallbackRobot() の自己発光強度を新4色パレット（YELLOW / CYAN / PINK / LIME）向けに emissiveIntensity: 0.20 へ均一化
- *   - 上記以外の全キャッシュ・爆弾・ターゲットリング・レンガ・扉・敵8種・アイテム8種・オーラ・AnimController は v2.1 のまま 100% 維持
+ *   - 共有プロシージャル CanvasTexture キャッシュ（getSharedTexture / sharedTexturesSet・Three.js r160 SRGBColorSpace 厳守・WebGLコンテキスト復帰用 markSharedTexturesForRestore()）を導入（計13枚・約208KB）
+ *   - 初代ボンバーマン忠実のハードブロック用立体ベベルマテリアル getHardWallMaterial(wallHex)、初代3段白灰ソフトレンガ（高さ 0.60u・4→1メッシュ化）＆ひび割れ崩壊マテリアル（getSoftBrickMaterial / getSoftBrickCrackedMaterial）、および初代木製縦格子ドア（createDoorMesh / applyDoorVisualState）を実装
+ *   - createItemMesh() を添付画像忠実の 16x16 ドット絵8種パワーアップパネル（NearestFilter 鮮明描画・黄色地＆濃黒ドット絵・永続金枠/一時シアン発光枠・軽量2メッシュ構成）へ刷新
+ *   - マルチ・サドンデス用の赤警告枠メッシュ createPressureWarningMesh() および落下ハードブロックメッシュ createPressureBlockMesh(wallHex)（高さ 0.68u）を追加
+ *   - createPlayerAuraMesh() の中心高さを新ロボスケール（0.245）に合わせて y = 0.48 → 0.52 へ微調整
+ *   - 上記以外の初代ギザギザ十字爆風・爆弾・ターゲットリング・かわいい敵8種・新4色ロボ着色・AnimController は v2.2 のまま 100% 維持
  *
  * @history
+ *   - v2.2 (Phase V3): 初代ボンバーマン忠実 3D ギザギザ十字火炎（ExtrudeGeometry・上下対称不透明3層・全バリアント3メッシュ・det=+1 反転対応）・向き別微小Yオフセット・新4色ロボ emissiveIntensity 0.20 均一化を実装
  *   - v2.1 (Phase U2): ボンバーマン風3種切替式丸み3層十字爆風（中心ハブ＋衝撃リング／中間連続丸みビーム／先端丸み穂先チップ）および configureBlastMeshVariant() を実装
  *   - v2.0 (Phase 6): Three.js 単一エントリ・共有キャッシュ・disposeHierarchy・無改造 robo_model.glb 4色化＆3モーフ AnimController・かわいい敵8種・2層台座アイテム8種・爆弾/爆風/レンガ/扉工場を実装
  *
@@ -31,17 +34,20 @@ import {
 export { THREE };
 
 /* ============================================================================
- * 1. 共有ジオメトリ ＆ マテリアルキャッシュ（第5章 5.3 3D WebGL 最適化準拠）
+ * 1. 共有ジオメトリ・マテリアル・プロシージャルテクスチャキャッシュ（第5章 5.3 準拠）
  * ========================================================================== */
 
 /** パラメータキー → 共有 Geometry */
 const geometryCache = new Map();
 /** パラメータキー → 共有 Material */
 const materialCache = new Map();
+/** パラメータキー → 共有 CanvasTexture */
+const textureCache = new Map();
 
 /** disposeHierarchy() で誤破棄しないよう保護する共有リソース集合 */
 export const sharedGeometriesSet = new Set();
 export const sharedMaterialsSet = new Set();
+export const sharedTexturesSet = new Set();
 
 /**
  * 共有ジオメトリをキャッシュ取得（未登録時のみ生成して sharedGeometriesSet へ登録）
@@ -73,6 +79,36 @@ export function getSharedMaterial(key, factory) {
     sharedMaterialsSet.add(mat);
   }
   return mat;
+}
+
+/**
+ * 共有プロシージャルテクスチャをキャッシュ取得（SRGBColorSpace 厳守・sharedTexturesSet 保護）
+ * @param {string} key キャッシュ一意キー
+ * @param {() => THREE.Texture} factory 生成関数
+ * @returns {THREE.Texture}
+ */
+export function getSharedTexture(key, factory) {
+  let tex = textureCache.get(key);
+  if (!tex) {
+    tex = factory();
+    if (tex) {
+      tex.colorSpace = THREE.SRGBColorSpace;
+      textureCache.set(key, tex);
+      sharedTexturesSet.add(tex);
+    }
+  }
+  return tex;
+}
+
+/**
+ * WebGL コンテキストロスト復帰時に全共有 CanvasTexture の GPU 再アップロードを指示
+ */
+export function markSharedTexturesForRestore() {
+  sharedTexturesSet.forEach((tex) => {
+    if (tex) {
+      tex.needsUpdate = true;
+    }
+  });
 }
 
 /**
@@ -123,7 +159,7 @@ export function getSharedBasicMat(key, params) {
 }
 
 /**
- * 階層内の非共有ジオメトリ・マテリアルおよび InstancedMesh バッファを安全に解放する（共有キャッシュは完全保護）
+ * 階層内の非共有ジオメトリ・マテリアル・テクスチャおよび InstancedMesh バッファを安全に解放（共有キャッシュは完全保護）
  * ステージ切替・エンティティ一括破棄時に呼び出すことで GPU メモリリークを防止
  * @param {THREE.Object3D|null|undefined} root
  */
@@ -146,6 +182,11 @@ export function disposeHierarchy(root) {
         for (let i = 0; i < mats.length; i++) {
           const m = mats[i];
           if (m && !sharedMaterialsSet.has(m)) {
+            if (m.map && !sharedTexturesSet.has(m.map)) {
+              try {
+                m.map.dispose();
+              } catch (_e) {}
+            }
             try {
               m.dispose();
             } catch (_e) {}
@@ -156,6 +197,446 @@ export function disposeHierarchy(root) {
   } catch (err) {
     console.warn('[Materials] disposeHierarchy error:', err);
   }
+}
+
+/* ============================================================================
+ * 1.5 プロシージャル CanvasTexture 描画ヘルパー（初代忠実ブロック・扉・警告枠・8種ドット絵）
+ * ========================================================================== */
+
+/**
+ * 24bit HEX 数値から明るさ調整済み CSS rgb() 文字列を生成
+ * @param {number} hex
+ * @param {number} mul 乗算輝度係数
+ * @param {number} [add=0] 加算オフセット
+ * @returns {string}
+ */
+function hexToCssShaded(hex, mul = 1.0, add = 0) {
+  const safe = Number.isFinite(hex) ? (hex >>> 0) : 0x9ea8b4;
+  const r = clamp(Math.round(((safe >> 16) & 0xff) * mul + add), 0, 255);
+  const g = clamp(Math.round(((safe >> 8) & 0xff) * mul + add), 0, 255);
+  const b = clamp(Math.round((safe & 0xff) * mul + add), 0, 255);
+  return `rgb(${r},${g},${b})`;
+}
+
+/**
+ * オフスクリーン 2D キャンバスを作成して CanvasTexture 化（SRGBColorSpace 強制設定）
+ * @param {number} size
+ * @param {(ctx: CanvasRenderingContext2D, size: number) => void} drawFn
+ * @param {boolean} [pixelated=false] true で NearestFilter・ミップマップ無効化（ドット絵鮮明表示）
+ * @returns {THREE.CanvasTexture}
+ */
+function createProceduralCanvasTexture(size, drawFn, pixelated = false) {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.imageSmoothingEnabled = !pixelated;
+    drawFn(ctx, size);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  if (pixelated) {
+    tex.magFilter = THREE.NearestFilter;
+    tex.minFilter = THREE.NearestFilter;
+    tex.generateMipmaps = false;
+  } else {
+    tex.anisotropy = 2;
+  }
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * 初代グレー立体ベベルハードブロック用テクスチャ生成（64x64）
+ * @param {number} wallHex
+ * @returns {THREE.CanvasTexture}
+ */
+function getHardWallTexture(wallHex = 0x9ea8b4) {
+  const safeHex = Number.isFinite(wallHex) ? (wallHex >>> 0) : 0x9ea8b4;
+  return getSharedTexture(`tex_hard_wall_${safeHex}`, () =>
+    createProceduralCanvasTexture(64, (ctx, s) => {
+      const baseCss = hexToCssShaded(safeHex, 1.0, 0);
+      const hiOuter = hexToCssShaded(safeHex, 1.28, 36);
+      const hiInner = hexToCssShaded(safeHex, 1.14, 16);
+      const shInner = hexToCssShaded(safeHex, 0.62, 0);
+      const shOuter = '#1e293b';
+
+      // ベース面
+      ctx.fillStyle = baseCss;
+      ctx.fillRect(0, 0, s, s);
+
+      // 左上斜め白ハイライトベベル（初代FC特有の立体額縁）
+      ctx.fillStyle = hiOuter;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(s, 0);
+      ctx.lineTo(s - 9, 9);
+      ctx.lineTo(9, 9);
+      ctx.lineTo(9, s - 9);
+      ctx.lineTo(0, s);
+      ctx.closePath();
+      ctx.fill();
+
+      // 右下斜め濃影ベベル
+      ctx.fillStyle = shInner;
+      ctx.beginPath();
+      ctx.moveTo(s, 0);
+      ctx.lineTo(s, s);
+      ctx.lineTo(0, s);
+      ctx.lineTo(9, s - 9);
+      ctx.lineTo(s - 9, s - 9);
+      ctx.lineTo(s - 9, 9);
+      ctx.closePath();
+      ctx.fill();
+
+      // 内側フラット石板＋極細エッジ引き締め
+      ctx.fillStyle = baseCss;
+      ctx.fillRect(9, 9, s - 18, s - 18);
+
+      ctx.strokeStyle = hiInner;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(10, 10, s - 20, s - 20);
+
+      // 外周の黒締めフレーム（隣ブロックとの境界を鮮明化）
+      ctx.strokeStyle = shOuter;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(1, 1, s - 2, s - 2);
+    }, false)
+  );
+}
+
+/**
+ * 初代3段違い白灰ソフトレンガ用テクスチャ生成（64x64・通常／ひび割れ崩壊対応）
+ * @param {number} brickHex
+ * @param {boolean} [cracked=false]
+ * @returns {THREE.CanvasTexture}
+ */
+function getSoftBrickTexture(brickHex = 0xdedad2, cracked = false) {
+  const safeHex = Number.isFinite(brickHex) ? (brickHex >>> 0) : 0xdedad2;
+  const key = `tex_soft_brick_${safeHex}_${cracked ? 'crk' : 'norm'}`;
+  return getSharedTexture(key, () =>
+    createProceduralCanvasTexture(64, (ctx, s) => {
+      const mortar = '#181c22';
+      const faceMain = cracked ? hexToCssShaded(safeHex, 1.12, 22) : hexToCssShaded(safeHex, 1.0, 0);
+      const faceHi = cracked ? '#ffffff' : hexToCssShaded(safeHex, 1.12, 20);
+      const faceSh = hexToCssShaded(safeHex, 0.78, 0);
+
+      // 目地ベース（濃黒）
+      ctx.fillStyle = mortar;
+      ctx.fillRect(0, 0, s, s);
+
+      // 3段違いレンガ配列（初代FC版と同じ段違い3段構成）
+      const rows = [
+        { y: 2,  h: 18, cols: [[2, 28], [34, 28]] },
+        { y: 23, h: 18, cols: [[2, 14], [20, 24], [48, 14]] },
+        { y: 44, h: 18, cols: [[2, 28], [34, 28]] }
+      ];
+
+      for (let r = 0; r < rows.length; r++) {
+        const row = rows[r];
+        for (let c = 0; c < row.cols.length; c++) {
+          const [bx, bw] = row.cols[c];
+          ctx.fillStyle = faceMain;
+          ctx.fillRect(bx, row.y, bw, row.h);
+
+          // 各レンガ上縁ハイライト
+          ctx.fillStyle = faceHi;
+          ctx.fillRect(bx, row.y, bw, 3);
+          ctx.fillRect(bx, row.y, 2, row.h);
+
+          // 各レンガ下縁影
+          ctx.fillStyle = faceSh;
+          ctx.fillRect(bx, row.y + row.h - 3, bw, 3);
+          ctx.fillRect(bx + bw - 2, row.y, 2, row.h);
+        }
+      }
+
+      // ひび割れ崩壊フェーズ用の亀裂＆フラッシュオーバーレイ
+      if (cracked) {
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(10, 6);
+        ctx.lineTo(26, 22);
+        ctx.lineTo(20, 38);
+        ctx.lineTo(38, 56);
+        ctx.moveTo(52, 10);
+        ctx.lineTo(36, 28);
+        ctx.lineTo(44, 44);
+        ctx.moveTo(26, 22);
+        ctx.lineTo(44, 26);
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(255, 251, 235, 0.72)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(12, 6);
+        ctx.lineTo(28, 22);
+        ctx.lineTo(22, 38);
+        ctx.stroke();
+      }
+    }, false)
+  );
+}
+
+/**
+ * 初代クラシック木製縦格子ドア用テクスチャ生成（64x64）
+ * @returns {THREE.CanvasTexture}
+ */
+function getClassicDoorTexture() {
+  return getSharedTexture('tex_classic_door', () =>
+    createProceduralCanvasTexture(64, (ctx, s) => {
+      // 外枠こげ茶木フレーム
+      ctx.fillStyle = '#3b1502';
+      ctx.fillRect(0, 0, s, s);
+
+      // 内側木板パネル
+      ctx.fillStyle = '#9a5b25';
+      ctx.fillRect(5, 5, s - 10, s - 10);
+
+      // 木板ハイライト縁
+      ctx.fillStyle = '#c27b38';
+      ctx.fillRect(5, 5, s - 10, 3);
+      ctx.fillRect(5, 5, 3, s - 10);
+
+      // 縦格子（板の継ぎ目ライン4本）
+      ctx.fillStyle = '#3b1502';
+      const bars = [17, 29, 41, 53];
+      for (let i = 0; i < bars.length; i++) {
+        ctx.fillRect(bars[i], 5, 3, s - 10);
+      }
+
+      // 横桟（上下の補強バー）
+      ctx.fillStyle = '#5c2408';
+      ctx.fillRect(5, 13, s - 10, 5);
+      ctx.fillRect(5, 46, s - 10, 5);
+
+      // クラシック真鍮ノブ
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(45, 29, 6, 6);
+      ctx.fillStyle = '#78350f';
+      ctx.fillRect(47, 31, 2, 2);
+    }, false)
+  );
+}
+
+/**
+ * マルチ・サドンデス プレッシャーブロック落下予告用 赤警告枠テクスチャ（32x32）
+ * @returns {THREE.CanvasTexture}
+ */
+function getPressureWarningTexture() {
+  return getSharedTexture('tex_pressure_warn', () =>
+    createProceduralCanvasTexture(32, (ctx, s) => {
+      ctx.clearRect(0, 0, s, s);
+      // 半透明赤ベース
+      ctx.fillStyle = 'rgba(239, 68, 68, 0.24)';
+      ctx.fillRect(2, 2, s - 4, s - 4);
+      // 鮮烈赤枠
+      ctx.strokeStyle = '#ff3b30';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(2, 2, s - 4, s - 4);
+      // 中央の警戒クロス
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(8, 8);
+      ctx.lineTo(s - 8, s - 8);
+      ctx.moveTo(s - 8, 8);
+      ctx.lineTo(8, s - 8);
+      ctx.stroke();
+    }, true)
+  );
+}
+
+/**
+ * 添付画像忠実：初代ボンバーマン 16x16 ドット絵パワーアップパネル（全8種）
+ * 文字凡例：
+ *   '.' = 初代黄色地 (#f2d61b)
+ *   '#' = 濃黒ライン (#111827)
+ *   'H' = 明るいハイライト (#fef08a)
+ *   'S' = ベベル影黄土 (#b5920c)
+ */
+const CLASSIC_ITEM_SPRITES_16 = Object.freeze({
+  // 1) 爆弾UP：丸い黒爆弾＋斜め導火線＆火花
+  [ITEM_TYPES.BOMB]: Object.freeze([
+    '################',
+    '#HHHHHHHHHHHHHS#',
+    '#H............S#',
+    '#H........#.#.S#',
+    '#H.........#..S#',
+    '#H.......##...S#',
+    '#H.....####...S#',
+    '#H....##HH##..S#',
+    '#H...##H..###.S#',
+    '#H...#H....##.S#',
+    '#H...#.....##.S#',
+    '#H...##...###.S#',
+    '#H....######..S#',
+    '#H.....####...S#',
+    '#SSSSSSSSSSSSSS#',
+    '################'
+  ]),
+  // 2) 火力UP：初代名物のにっこり顔付き炎
+  [ITEM_TYPES.FIRE]: Object.freeze([
+    '################',
+    '#HHHHHHHHHHHHHS#',
+    '#H........##..S#',
+    '#H.......###..S#',
+    '#H.....##..#..S#',
+    '#H....###.###.S#',
+    '#H...##....##.S#',
+    '#H...#.#..#.#.S#',
+    '#H..##......#.S#',
+    '#H..#..####.#.S#',
+    '#H..#.#....##.S#',
+    '#H...##....#..S#',
+    '#H....#####...S#',
+    '#H.....###....S#',
+    '#SSSSSSSSSSSSSS#',
+    '################'
+  ]),
+  // 3) スピードUP：2輪付きローラーシューズ
+  [ITEM_TYPES.SPEED]: Object.freeze([
+    '################',
+    '#HHHHHHHHHHHHHS#',
+    '#H............S#',
+    '#H.....#####..S#',
+    '#H.....#...#..S#',
+    '#H.....#..##..S#',
+    '#H....##...#..S#',
+    '#H...###...#..S#',
+    '#H..#......#..S#',
+    '#H..########..S#',
+    '#H..########..S#',
+    '#H...##..##...S#',
+    '#H..#H#..#H#..S#',
+    '#H...##..##...S#',
+    '#SSSSSSSSSSSSSS#',
+    '################'
+  ]),
+  // 4) リモコン：丸ボタン＆アンテナ付きコントローラ
+  [ITEM_TYPES.REMOTE]: Object.freeze([
+    '################',
+    '#HHHHHHHHHHHHHS#',
+    '#H.........#..S#',
+    '#H........#...S#',
+    '#H...#######..S#',
+    '#H...#.....#..S#',
+    '#H...#.###.#..S#',
+    '#H...#.#H#.#..S#',
+    '#H...#.###.#..S#',
+    '#H...#.....#..S#',
+    '#H...#.##.##..S#',
+    '#H...#.....#..S#',
+    '#H...#######..S#',
+    '#H............S#',
+    '#SSSSSSSSSSSSSS#',
+    '################'
+  ]),
+  // 5) 壁通過：レンガ模様＋すり抜けるボンバーマン
+  [ITEM_TYPES.WALLPASS]: Object.freeze([
+    '################',
+    '#HHHHHHHHHHHHHS#',
+    '#H.####..####.S#',
+    '#H.#..#..#..#.S#',
+    '#H.####.###.#.S#',
+    '#H..#..#.#..#.S#',
+    '#H.####.####..S#',
+    '#H.#..#..#.#..S#',
+    '#H.####.###...S#',
+    '#H..#...#.#...S#',
+    '#H.####.#.##..S#',
+    '#H.#..#.#..#..S#',
+    '#H.####..###..S#',
+    '#H............S#',
+    '#SSSSSSSSSSSSSS#',
+    '################'
+  ]),
+  // 6) 爆弾通過：横スピード線＋丸い爆弾
+  [ITEM_TYPES.BOMBPASS]: Object.freeze([
+    '################',
+    '#HHHHHHHHHHHHHS#',
+    '#H............S#',
+    '#H.........##.S#',
+    '#H.......###..S#',
+    '#H..####..##..S#',
+    '#H.......#H##.S#',
+    '#H.#####.#..#.S#',
+    '#H.......#..#.S#',
+    '#H..####.##.#.S#',
+    '#H.......###..S#',
+    '#H...###.###..S#',
+    '#H........#...S#',
+    '#H............S#',
+    '#SSSSSSSSSSSSSS#',
+    '################'
+  ]),
+  // 7) ファイヤーマン：炎枠の中に立つボンバーマン
+  [ITEM_TYPES.FIREMAN]: Object.freeze([
+    '################',
+    '#HHHHHHHHHHHHHS#',
+    '#H.##########.S#',
+    '#H.#.#.##.#.#.S#',
+    '#H.#........#.S#',
+    '#H.#..####..#.S#',
+    '#H.#..#HH#..#.S#',
+    '#H.#..####..#.S#',
+    '#H.#.######.#.S#',
+    '#H.#...##...#.S#',
+    '#H.#..#..#..#.S#',
+    '#H.#.##..##.#.S#',
+    '#H.##########.S#',
+    '#H............S#',
+    '#SSSSSSSSSSSSSS#',
+    '################'
+  ]),
+  // 8) パーフェクトマン：太くくっきりした「？」マーク
+  [ITEM_TYPES.PERFECT]: Object.freeze([
+    '################',
+    '#HHHHHHHHHHHHHS#',
+    '#H............S#',
+    '#H....######..S#',
+    '#H...##....##.S#',
+    '#H...##....##.S#',
+    '#H........##..S#',
+    '#H.......##...S#',
+    '#H......##....S#',
+    '#H......##....S#',
+    '#H............S#',
+    '#H......##....S#',
+    '#H......##....S#',
+    '#H............S#',
+    '#SSSSSSSSSSSSSS#',
+    '################'
+  ])
+});
+
+/**
+ * 指定アイテム種別の初代16x16ドット絵パネルテクスチャを取得（NearestFilter 鮮明表示）
+ * @param {string} itemType
+ * @returns {THREE.CanvasTexture}
+ */
+function getClassicItemPanelTexture(itemType) {
+  const safeType = CLASSIC_ITEM_SPRITES_16[itemType] ? itemType : ITEM_TYPES.FIRE;
+  return getSharedTexture(`tex_item_panel_${safeType}`, () =>
+    createProceduralCanvasTexture(16, (ctx) => {
+      const rows = CLASSIC_ITEM_SPRITES_16[safeType];
+      const palette = {
+        '.': '#eab308',
+        '#': '#111827',
+        'H': '#fef08a',
+        'S': '#a16207'
+      };
+      for (let y = 0; y < 16; y++) {
+        const line = rows[y];
+        for (let x = 0; x < 16; x++) {
+          ctx.fillStyle = palette[line[x]] || '#eab308';
+          ctx.fillRect(x, y, 1, 1);
+        }
+      }
+    }, true)
+  );
 }
 
 /* ============================================================================
@@ -586,101 +1067,125 @@ export function configureBlastMeshVariant(mesh, dirIdx = -1, isEnd = false) {
 }
 
 /* ============================================================================
- * 4. 地形（破壊可能ソフトレンガ）・出口の扉＆緑光柱メッシュ工場
+ * 4. 初代忠実 地形（ハードブロック・1メッシュ3段ソフトレンガ・木製縦格子扉・プレッシャーブロック）
  * ========================================================================== */
 
 /**
- * 4) 破壊可能ソフトブロック（レンガ）メッシュ生成（68度見下ろしで上面の目地がくっきり見える設計）
- * @param {number} [brickHex=0xb45309]
+ * 4a) 初代グレーベベル・ハードブロック用共有マテリアル取得（InstancedMesh 1本＆落下ブロック共用）
+ * @param {number} [wallHex=0x9ea8b4]
+ * @returns {THREE.MeshStandardMaterial}
+ */
+export function getHardWallMaterial(wallHex = 0x9ea8b4) {
+  const safeHex = Number.isFinite(wallHex) ? (wallHex >>> 0) : 0x9ea8b4;
+  return getSharedStandardMat(`classic_hard_wall_${safeHex}`, {
+    color: 0xffffff,
+    map: getHardWallTexture(safeHex),
+    roughness: 0.38,
+    metalness: 0.28
+  });
+}
+
+/**
+ * 4b) 初代3段違い白灰ソフトレンガ用共有マテリアル取得（通常／ひび割れ崩壊切替対応）
+ * @param {number} [brickHex=0xdedad2]
+ * @param {boolean} [cracked=false]
+ * @returns {THREE.MeshStandardMaterial}
+ */
+export function getSoftBrickMaterial(brickHex = 0xdedad2, cracked = false) {
+  const safeHex = Number.isFinite(brickHex) ? (brickHex >>> 0) : 0xdedad2;
+  const suffix = cracked ? 'cracked' : 'normal';
+  return getSharedStandardMat(`classic_soft_brick_${safeHex}_${suffix}`, {
+    color: 0xffffff,
+    map: getSoftBrickTexture(safeHex, cracked),
+    emissive: cracked ? 0xfffbeb : 0x000000,
+    emissiveIntensity: cracked ? 0.28 : 0.0,
+    roughness: 0.82,
+    metalness: 0.04
+  });
+}
+
+/**
+ * 4c) ソフトレンガ崩壊アニメ用ひび割れマテリアル取得ショートカット
+ * @param {number} [brickHex=0xdedad2]
+ * @returns {THREE.MeshStandardMaterial}
+ */
+export function getSoftBrickCrackedMaterial(brickHex = 0xdedad2) {
+  return getSoftBrickMaterial(brickHex, true);
+}
+
+/**
+ * 4d) 初代3段白灰ソフトブロック（レンガ）メッシュ生成（高さ 0.60u・4→1メッシュ軽量化）
+ * @param {number} [brickHex=0xdedad2]
  * @returns {THREE.Group}
  */
-export function createSoftBrickMesh(brickHex = 0xb45309) {
-  const safeHex = Number.isFinite(brickHex) ? (brickHex >>> 0) : 0xb45309;
+export function createSoftBrickMesh(brickHex = 0xdedad2) {
+  const safeHex = Number.isFinite(brickHex) ? (brickHex >>> 0) : 0xdedad2;
   const group = new THREE.Group();
 
-  // レンガ本体ブロック（1マス 1.0u に対し 0.94u でマス境界を鮮明化）
-  const baseGeo = getSharedBoxGeo(TILE_SIZE * 0.94, 0.72, TILE_SIZE * 0.94);
-  const baseMat = getSharedStandardMat(`soft_brick_body_${safeHex}`, {
-    color: safeHex,
-    roughness: 0.76,
-    metalness: 0.08
-  });
+  // 1メッシュ完結（盤面80レンガで -240 ドローコール削減・高さ 0.60u で57度カメラ壁裏視認性最適化）
+  const baseGeo = getSharedBoxGeo(TILE_SIZE * 0.96, 0.60, TILE_SIZE * 0.96);
+  const baseMat = getSoftBrickMaterial(safeHex, false);
   const base = new THREE.Mesh(baseGeo, baseMat);
-  base.position.y = 0.36;
+  base.name = 'soft-brick-body';
+  base.position.y = 0.30;
   base.castShadow = true;
   base.receiveShadow = true;
   group.add(base);
 
-  // 上面目地ライン（十字＋段違いレンガ感を最小メッシュで表現）
-  const mortarMat = getSharedStandardMat('soft_brick_mortar', {
-    color: 0x451a03,
-    roughness: 0.9
-  });
-  const lineZGeo = getSharedBoxGeo(TILE_SIZE * 0.95, 0.04, 0.07);
-  const lineZ = new THREE.Mesh(lineZGeo, mortarMat);
-  lineZ.position.set(0, 0.715, 0);
-  group.add(lineZ);
-
-  const lineXGeo = getSharedBoxGeo(0.07, 0.04, TILE_SIZE * 0.48);
-  const lineXTop = new THREE.Mesh(lineXGeo, mortarMat);
-  lineXTop.position.set(-0.20, 0.715, -0.22);
-  group.add(lineXTop);
-
-  const lineXBot = new THREE.Mesh(lineXGeo, mortarMat);
-  lineXBot.position.set(0.20, 0.715, 0.22);
-  group.add(lineXBot);
-
+  group.userData.brickMesh = base;
+  group.userData.brickHex = safeHex;
   return group;
 }
 
 /**
- * 5) 出口の扉メッシュ生成（封印中＝赤ロック / 全敵撃破で開錠＝エメラルドグリーン発光＋緑光柱）
+ * 5) 初代クラシック木製縦格子ドアメッシュ生成（封印中＝木製ドア / 開錠＝黄金エメラルド発光＋緑光柱）
  * @returns {THREE.Group}
  */
 export function createDoorMesh() {
   const group = new THREE.Group();
   group.name = 'exit-door';
 
-  // 外枠スチールフレーム
-  const frameGeo = getSharedBoxGeo(0.84, 0.10, 0.84);
-  const frameMat = getSharedStandardMat('door_frame_steel', {
-    color: 0x334155,
-    metalness: 0.72,
-    roughness: 0.28
+  // 外枠こげ茶木フレーム
+  const frameGeo = getSharedBoxGeo(0.86, 0.08, 0.86);
+  const frameMat = getSharedStandardMat('door_frame_wood', {
+    color: 0x451a03,
+    roughness: 0.78,
+    metalness: 0.08
   });
   const frame = new THREE.Mesh(frameGeo, frameMat);
-  frame.position.y = 0.05;
+  frame.position.y = 0.04;
   frame.receiveShadow = true;
   group.add(frame);
 
-  // 中央ハッチパネル（開錠時に赤→エメラルドへ切替）
-  const panelGeo = getSharedBoxGeo(0.64, 0.12, 0.64);
-  const panelLockedMat = getSharedStandardMat('door_panel_locked', {
-    color: 0x9f1239,
-    emissive: 0xe11d48,
-    emissiveIntensity: 0.32,
-    metalness: 0.45,
-    roughness: 0.32
+  // 中央木製縦格子ドア板（開錠時に黄金エメラルド発光へ切替）
+  const panelGeo = getSharedBoxGeo(0.74, 0.10, 0.74);
+  const panelLockedMat = getSharedStandardMat('door_wood_locked', {
+    color: 0xffffff,
+    map: getClassicDoorTexture(),
+    emissive: 0x000000,
+    emissiveIntensity: 0.0,
+    roughness: 0.68,
+    metalness: 0.08
   });
   const panel = new THREE.Mesh(panelGeo, panelLockedMat);
   panel.name = 'door-panel';
-  panel.position.y = 0.065;
+  panel.position.y = 0.055;
   group.add(panel);
 
-  // 周囲ステータスグローリング
+  // 周囲ステータスグローリング（封印時は控えめ赤・開錠時は鮮烈エメラルド回転）
   const rimGeo = getSharedGeometry('door_status_ring', () => {
-    const g = new THREE.TorusGeometry(0.42, 0.042, 8, 24);
+    const g = new THREE.TorusGeometry(0.44, 0.036, 8, 24);
     g.rotateX(Math.PI / 2);
     return g;
   });
   const rimLockedMat = getSharedBasicMat('door_rim_locked', {
     color: 0xf43f5e,
     transparent: true,
-    opacity: 0.86
+    opacity: 0.48
   });
   const rim = new THREE.Mesh(rimGeo, rimLockedMat);
   rim.name = 'door-rim';
-  rim.position.y = 0.13;
+  rim.position.y = 0.11;
   group.add(rim);
 
   // 開錠時のみ立ち上がるエメラルド光の柱
@@ -701,7 +1206,7 @@ export function createDoorMesh() {
 }
 
 /**
- * 出口の扉の封印（赤）／開錠（エメラルド発光＋光柱）ビジュアルを共有マテリアルで即時切替
+ * 出口の扉の封印（クラシック木製）／開錠（黄金エメラルド発光＋緑光柱）ビジュアルを共有マテリアルで即時切替
  * @param {THREE.Group|null} doorGroup
  * @param {boolean} isOpen
  */
@@ -713,19 +1218,21 @@ export function applyDoorVisualState(doorGroup, isOpen) {
 
   if (panel) {
     panel.material = isOpen
-      ? getSharedStandardMat('door_panel_open', {
-          color: 0x10b981,
+      ? getSharedStandardMat('door_wood_open', {
+          color: 0xffffff,
+          map: getClassicDoorTexture(),
           emissive: 0x34d399,
-          emissiveIntensity: 0.82,
-          metalness: 0.35,
-          roughness: 0.22
+          emissiveIntensity: 0.62,
+          roughness: 0.35,
+          metalness: 0.15
         })
-      : getSharedStandardMat('door_panel_locked', {
-          color: 0x9f1239,
-          emissive: 0xe11d48,
-          emissiveIntensity: 0.32,
-          metalness: 0.45,
-          roughness: 0.32
+      : getSharedStandardMat('door_wood_locked', {
+          color: 0xffffff,
+          map: getClassicDoorTexture(),
+          emissive: 0x000000,
+          emissiveIntensity: 0.0,
+          roughness: 0.68,
+          metalness: 0.08
         });
   }
 
@@ -739,7 +1246,7 @@ export function applyDoorVisualState(doorGroup, isOpen) {
       : getSharedBasicMat('door_rim_locked', {
           color: 0xf43f5e,
           transparent: true,
-          opacity: 0.86
+          opacity: 0.48
         });
   }
 
@@ -748,13 +1255,54 @@ export function applyDoorVisualState(doorGroup, isOpen) {
   }
 }
 
+/**
+ * 5b) マルチ・サドンデス用 プレッシャーブロック落下前の床面赤警告枠メッシュ（1メッシュ軽量設計）
+ * @returns {THREE.Mesh}
+ */
+export function createPressureWarningMesh() {
+  const geo = getSharedGeometry('pressure_warn_plane', () => {
+    const g = new THREE.PlaneGeometry(TILE_SIZE * 0.92, TILE_SIZE * 0.92);
+    g.rotateX(-Math.PI / 2);
+    return g;
+  });
+  const mat = getSharedBasicMat('pressure_warn_mat', {
+    map: getPressureWarningTexture(),
+    transparent: true,
+    opacity: 0.92,
+    depthWrite: false
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = 'pressure-warning';
+  mesh.position.y = 0.03;
+  mesh.renderOrder = 2;
+  return mesh;
+}
+
+/**
+ * 5c) マルチ・サドンデス用 落下プレッシャーブロックメッシュ（ハード壁と統一高さ 0.68u・1メッシュ）
+ * @param {number} [wallHex=0x9ea8b4]
+ * @returns {THREE.Group}
+ */
+export function createPressureBlockMesh(wallHex = 0x9ea8b4) {
+  const safeHex = Number.isFinite(wallHex) ? (wallHex >>> 0) : 0x9ea8b4;
+  const group = new THREE.Group();
+  const geo = getSharedBoxGeo(TILE_SIZE * 0.96, 0.68, TILE_SIZE * 0.96);
+  const mat = getHardWallMaterial(safeHex);
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = 'pressure-block-body';
+  mesh.position.y = 0.34;
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  group.add(mesh);
+  return group;
+}
+
 /* ============================================================================
- * 5. かわいいマスコット敵キャラクター全8種メッシュ工場（既存DNA継承・68度最適化）
+ * 5. かわいいマスコット敵キャラクター全8種メッシュ工場（既存DNA継承・最適化）
  * ========================================================================== */
 
 /**
  * 共通のかわいい大きな目（白目＋黒目＋ハイライト）を敵グループへ装着
- * 68度見下ろしカメラでも表情がくっきり見えるようやや上寄り前面（y=0.52, z=0.30）へ配置
  * @param {THREE.Group} group
  * @param {number} [yPos=0.52]
  * @param {number} [zPos=0.31]
@@ -959,7 +1507,7 @@ export function createEnemyMesh(enemyType = ENEMY_TYPES.BALLOM) {
 
   // --------------------------------------------------------------------------
   // C) 地上マスコット系（バロム / オニール / ダル / ミンボー / パース）
-  //    既存 walker / spiky のぷっくり丸造形DNAを Z正円化（1.0）して68度最適化
+  //    既存 walker / spiky のぷっくり丸造形DNAを Z正円化（1.0）して最適化
   // --------------------------------------------------------------------------
   const bodyGeo = getSharedGeometry('enemy_mascot_sphere', () => new THREE.SphereGeometry(0.40, 14, 12));
   const bodyMat = getSharedStandardMat(`enemy_body_${enemyType}`, {
@@ -1067,275 +1615,67 @@ export function createEnemyMesh(enemyType = ENEMY_TYPES.BALLOM) {
 }
 
 /* ============================================================================
- * 6. 初代忠実・見やすくわかりやすい 2層台座＋3D立体アイテム8種メッシュ工場
- *    - 永続3種（火力/爆弾/靴）：金枠四角台座
- *    - 一時5種（リモコン/壁通過/爆弾通過/耐火/無敵）：水色枠八角台座
+ * 6. 初代忠実 16x16 ドット絵パワーアップパネル全8種メッシュ工場（軽量2メッシュ構成）
+ *    - 永続3種（火力/爆弾/スピード）：初代黄金ベベル枠
+ *    - 一時5種（リモコン/壁通過/爆弾通過/耐火/無敵）：初代黄色ドット絵＋水色発光リム
  * ========================================================================== */
 
 /**
- * パワーアップパネル8種の3Dメッシュを生成（0.2秒識別設計・全共有リソース）
+ * パワーアップパネル8種の3Dメッシュを生成（正面固定・NearestFilter 鮮明ドット絵・全共有リソース）
  * @param {string} itemType ITEM_TYPES のいずれか
  * @returns {THREE.Group}
  */
 export function createItemMesh(itemType = ITEM_TYPES.FIRE) {
   const meta = ITEM_META[itemType] || ITEM_META[ITEM_TYPES.FIRE];
+  const isPersistent = Boolean(meta.persistent);
   const group = new THREE.Group();
 
-  // 1) ベース台座（永続3種＝金枠四角 / 一時5種＝水色枠八角）
-  if (meta.pedestalKind === 'gold_square') {
-    const rimGeo = getSharedBoxGeo(0.76, 0.11, 0.76);
-    const rimMat = getSharedStandardMat('item_pedestal_gold', {
-      color: 0xfacc15,
-      emissive: 0xca8a04,
-      emissiveIntensity: 0.55,
-      metalness: 0.65,
-      roughness: 0.22
-    });
-    const rim = new THREE.Mesh(rimGeo, rimMat);
-    rim.position.y = 0.055;
-    group.add(rim);
-
-    const plateGeo = getSharedBoxGeo(0.62, 0.125, 0.62);
-    const plateMat = getSharedStandardMat('item_plate_navy', {
-      color: 0x0f172a,
-      roughness: 0.45,
-      metalness: 0.25
-    });
-    const plate = new THREE.Mesh(plateGeo, plateMat);
-    plate.position.y = 0.062;
-    group.add(plate);
-  } else {
-    const rimGeo = getSharedCylinderGeo(0.42, 0.42, 0.11, 8);
-    const rimMat = getSharedStandardMat('item_pedestal_cyan', {
-      color: 0x38bdf8,
-      emissive: 0x0284c7,
-      emissiveIntensity: 0.58,
-      metalness: 0.55,
-      roughness: 0.22
-    });
-    const rim = new THREE.Mesh(rimGeo, rimMat);
-    rim.position.y = 0.055;
-    group.add(rim);
-
-    const plateGeo = getSharedCylinderGeo(0.34, 0.34, 0.125, 8);
-    const plateMat = getSharedStandardMat('item_plate_slate', {
-      color: 0x0f172a,
-      roughness: 0.45,
-      metalness: 0.25
-    });
-    const plate = new THREE.Mesh(plateGeo, plateMat);
-    plate.position.y = 0.062;
-    group.add(plate);
-  }
-
-  // 2) 上部に浮かぶ大胆な3D立体アイコン（name = 'item-icon' で回転＆上下ボビング対象）
+  // 上下ボビング対象の統合パネルグループ（name = 'item-icon'）
   const icon = new THREE.Group();
   icon.name = 'item-icon';
-  icon.position.y = 0.46;
+  icon.position.y = 0.08;
 
-  const mainMat = getSharedStandardMat(`item_icon_main_${itemType}`, {
-    color: meta.iconHex,
-    emissive: meta.iconHex,
-    emissiveIntensity: 0.45,
-    roughness: 0.24,
-    metalness: 0.38
-  });
-  const accMat = getSharedStandardMat(`item_icon_acc_${itemType}`, {
-    color: meta.accentHex,
-    emissive: meta.accentHex,
-    emissiveIntensity: 0.62,
-    roughness: 0.20,
-    metalness: 0.35
-  });
-
-  switch (itemType) {
-    case ITEM_TYPES.FIRE: {
-      // 燃え上がる炎（外炎コーン＋内炎イエローコア）
-      const flameOuter = new THREE.Mesh(
-        getSharedGeometry('item_fire_outer', () => new THREE.ConeGeometry(0.24, 0.52, 10)),
-        mainMat
-      );
-      flameOuter.position.y = 0.04;
-      icon.add(flameOuter);
-
-      const flameBase = new THREE.Mesh(
-        getSharedGeometry('item_fire_base', () => new THREE.SphereGeometry(0.22, 10, 8)),
-        mainMat
-      );
-      flameBase.position.y = -0.10;
-      icon.add(flameBase);
-
-      const flameCore = new THREE.Mesh(
-        getSharedGeometry('item_fire_core', () => new THREE.ConeGeometry(0.13, 0.34, 8)),
-        accMat
-      );
-      flameCore.position.set(0, 0.02, 0.06);
-      icon.add(flameCore);
-      break;
-    }
-
-    case ITEM_TYPES.BOMB: {
-      // 爆弾球＋輝くシアン「＋」マーク
-      const orb = new THREE.Mesh(
-        getSharedGeometry('item_bomb_orb', () => new THREE.SphereGeometry(0.24, 12, 10)),
-        mainMat
-      );
-      icon.add(orb);
-
-      const plusH = new THREE.Mesh(getSharedBoxGeo(0.28, 0.08, 0.08), accMat);
-      plusH.position.set(0, 0.24, 0.06);
-      icon.add(plusH);
-
-      const plusV = new THREE.Mesh(getSharedBoxGeo(0.08, 0.28, 0.08), accMat);
-      plusV.position.set(0, 0.24, 0.06);
-      icon.add(plusV);
-      break;
-    }
-
-    case ITEM_TYPES.SPEED: {
-      // ローラーシューズ（シアンブーツ＋黄色2輪＋羽根）
-      const bootBody = new THREE.Mesh(getSharedBoxGeo(0.36, 0.20, 0.22), mainMat);
-      bootBody.position.set(0.02, -0.02, 0);
-      icon.add(bootBody);
-
-      const bootAnkle = new THREE.Mesh(getSharedBoxGeo(0.18, 0.24, 0.20), mainMat);
-      bootAnkle.position.set(-0.08, 0.14, 0);
-      icon.add(bootAnkle);
-
-      const wheelGeo = getSharedGeometry('item_speed_wheel', () => {
-        const g = new THREE.CylinderGeometry(0.08, 0.08, 0.24, 10);
-        g.rotateX(Math.PI / 2);
-        return g;
-      });
-      [-0.11, 0.11].forEach((wx) => {
-        const w = new THREE.Mesh(wheelGeo, accMat);
-        w.position.set(wx, -0.17, 0);
-        icon.add(w);
-      });
-      break;
-    }
-
-    case ITEM_TYPES.REMOTE: {
-      // リモコン送信機（白銀ボディ＋鮮烈赤起爆ボタン＋アンテナ）
-      const pad = new THREE.Mesh(getSharedBoxGeo(0.36, 0.42, 0.16), accMat);
-      icon.add(pad);
-
-      const redBtn = new THREE.Mesh(
-        getSharedGeometry('item_remote_btn', () => new THREE.CylinderGeometry(0.11, 0.11, 0.12, 12)),
-        mainMat
-      );
-      redBtn.rotation.x = Math.PI / 2;
-      redBtn.position.set(0, -0.02, 0.09);
-      icon.add(redBtn);
-
-      const ant = new THREE.Mesh(getSharedCylinderGeo(0.025, 0.025, 0.20, 6), mainMat);
-      ant.position.set(0.10, 0.28, 0);
-      icon.add(ant);
-      break;
-    }
-
-    case ITEM_TYPES.WALLPASS: {
-      // 半透明レンガを貫くシアン矢印
-      const ghostBrickMat = getSharedStandardMat('item_wallpass_brick', {
+  // 1) 正方形立体ベベル台座（1メッシュ：永続＝黄金枠 / 一時＝シアン発光枠）
+  const baseGeo = getSharedBoxGeo(0.80, 0.14, 0.80);
+  const baseMat = isPersistent
+    ? getSharedStandardMat('item_classic_rim_gold', {
         color: 0xd97706,
-        transparent: true,
-        opacity: 0.52,
-        roughness: 0.4
+        emissive: 0xb45309,
+        emissiveIntensity: 0.36,
+        metalness: 0.45,
+        roughness: 0.28
+      })
+    : getSharedStandardMat('item_classic_rim_cyan', {
+        color: 0x38bdf8,
+        emissive: 0x0284c7,
+        emissiveIntensity: 0.62,
+        metalness: 0.40,
+        roughness: 0.24
       });
-      const brick = new THREE.Mesh(getSharedBoxGeo(0.38, 0.34, 0.22), ghostBrickMat);
-      icon.add(brick);
+  const baseMesh = new THREE.Mesh(baseGeo, baseMat);
+  baseMesh.name = 'item-panel-base';
+  baseMesh.position.y = 0.07;
+  baseMesh.castShadow = true;
+  baseMesh.receiveShadow = true;
+  icon.add(baseMesh);
 
-      const shaft = new THREE.Mesh(getSharedBoxGeo(0.10, 0.10, 0.44), accMat);
-      icon.add(shaft);
-
-      const head = new THREE.Mesh(
-        getSharedGeometry('item_pass_arrow', () => {
-          const g = new THREE.ConeGeometry(0.14, 0.22, 8);
-          g.rotateX(Math.PI / 2);
-          return g;
-        }),
-        accMat
-      );
-      head.position.z = 0.24;
-      icon.add(head);
-      break;
-    }
-
-    case ITEM_TYPES.BOMBPASS: {
-      // 半透明爆弾を貫くエメラルド矢印
-      const ghostBombMat = getSharedStandardMat('item_bombpass_orb', {
-        color: 0x334155,
-        transparent: true,
-        opacity: 0.55,
-        roughness: 0.3
-      });
-      const orb = new THREE.Mesh(
-        getSharedGeometry('item_bomb_orb', () => new THREE.SphereGeometry(0.24, 12, 10)),
-        ghostBombMat
-      );
-      icon.add(orb);
-
-      const shaft = new THREE.Mesh(getSharedBoxGeo(0.10, 0.10, 0.48), accMat);
-      icon.add(shaft);
-
-      const head = new THREE.Mesh(
-        getSharedGeometry('item_pass_arrow', () => {
-          const g = new THREE.ConeGeometry(0.14, 0.22, 8);
-          g.rotateX(Math.PI / 2);
-          return g;
-        }),
-        accMat
-      );
-      head.position.z = 0.26;
-      icon.add(head);
-      break;
-    }
-
-    case ITEM_TYPES.FIREMAN: {
-      // 耐火シールド（六角シールドプレート＋中央白熱耐火エンブレム）
-      const shieldGeo = getSharedGeometry('item_fireman_shield', () => {
-        const g = new THREE.CylinderGeometry(0.28, 0.22, 0.12, 6);
-        g.rotateX(Math.PI / 2);
-        return g;
-      });
-      const shield = new THREE.Mesh(shieldGeo, mainMat);
-      icon.add(shield);
-
-      const core = new THREE.Mesh(
-        getSharedGeometry('item_fireman_core', () => new THREE.OctahedronGeometry(0.15, 0)),
-        accMat
-      );
-      core.position.z = 0.08;
-      icon.add(core);
-      break;
-    }
-
-    case ITEM_TYPES.PERFECT:
-    default: {
-      // パーフェクトマン：輝く黄金スタークリスタル＋マゼンタ無敵リング
-      const starA = new THREE.Mesh(
-        getSharedGeometry('item_perfect_octa', () => new THREE.OctahedronGeometry(0.24, 0)),
-        mainMat
-      );
-      icon.add(starA);
-
-      const starB = new THREE.Mesh(
-        getSharedGeometry('item_perfect_octa', () => new THREE.OctahedronGeometry(0.24, 0)),
-        mainMat
-      );
-      starB.rotation.set(Math.PI / 4, Math.PI / 4, 0);
-      icon.add(starB);
-
-      const halo = new THREE.Mesh(
-        getSharedGeometry('item_perfect_halo', () => new THREE.TorusGeometry(0.32, 0.036, 8, 20)),
-        accMat
-      );
-      icon.add(halo);
-      break;
-    }
-  }
+  // 2) 上面専用 16x16 初代ドット絵プレーン（1メッシュ：rotateX(-PI/2) で見下ろし100%正立）
+  const faceGeo = getSharedGeometry('item_classic_face_plane', () => {
+    const g = new THREE.PlaneGeometry(0.72, 0.72);
+    g.rotateX(-Math.PI / 2);
+    return g;
+  });
+  const faceMat = getSharedBasicMat(`item_classic_face_${itemType}`, {
+    map: getClassicItemPanelTexture(itemType),
+    transparent: false
+  });
+  const faceMesh = new THREE.Mesh(faceGeo, faceMat);
+  faceMesh.name = 'item-panel-face';
+  faceMesh.position.y = 0.144;
+  icon.add(faceMesh);
 
   group.add(icon);
+  group.userData.isTemporaryItem = !isPersistent;
   return group;
 }
 
@@ -1374,14 +1714,14 @@ export function getAuraMaterial(kind = 'perfect') {
 }
 
 /**
- * プレイヤー周囲の発光ワイヤーフレームオーラ生成
+ * プレイヤー周囲の発光ワイヤーフレームオーラ生成（新ロボスケール 0.245 基準 y=0.52）
  * @returns {THREE.Mesh}
  */
 export function createPlayerAuraMesh() {
   const geo = getSharedGeometry('player_aura_ico_bm', () => new THREE.IcosahedronGeometry(0.56, 1));
   const aura = new THREE.Mesh(geo, getAuraMaterial('perfect'));
   aura.name = 'player-aura';
-  aura.position.y = 0.48;
+  aura.position.y = 0.52;
   aura.visible = false;
   return aura;
 }

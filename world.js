@@ -1,12 +1,15 @@
 /**
  * world.js
- * @version v2.2 (Slot-Invariant Local Player Shadow & Remote Target Ring Tracking Fix - Phase V5)
+ * @version v2.3 (Classic 1-Instanced Hard Wall 0.68u, Shadow 28u, Brick Crumble, Enemy Spin Death, Pressure Block Visuals & Multi Item Drop - Phase C4)
  * @changes
- *   - 循環参照ゼロの resolveLocalPlayer()（world_state.js の players から p.isLocal === true を O(4) 解決、未検出時は player フォールバック）を追加
- *   - updateShadowCameraFollow() のシャドウカメラ追従中心および updateStageVisuals() 内のリモコン次起爆ターゲットリング参照対象を Slot 0 固定の player（ownerSlot === 0）から resolveLocalPlayer()（lp.slot）へ修正し、マルチプレイ時のゲスト（Slot 1〜3）でも影とターゲットリングが正確に自機基準で動作するよう改善
- *   - 上記以外の3Dシーン・InstancedMesh・4色ロボ・O(1)プール・地形・エンティティスポナー・WebGLコンテキストロスト非破壊再構築は v2.1 のまま 100% 維持
+ *   - ハードウォール構築を初代グレー立体ベベル InstancedMesh 1本（高さ 0.68u・getHardWallMaterial 使用・旧キャップ InstancedMesh 廃止）へ最適化し、SHADOW_RANGE を 20 → 28 へ拡張、WebGL コンテキスト復帰時（webglcontextrestored / rebuildStageAfterContextRestore）に markSharedTexturesForRestore() を呼び出すよう整合
+ *   - ソフトブロックひび割れ崩壊アニメ（0.24s：getSoftBrickCrackedMaterial 切替→振動フラッシュ→崩落収縮解放）・敵やられスピン吹っ飛び演出（0.30s：startEnemyDeathAnimation）・マルチ・サドンデス用プレッシャーブロック赤警告枠＆頭上落下管理（showPressureWarningVisual / hidePressureWarningVisual / spawnPressureBlockVisual）を実装し、clearStageWorld() での冪等完全解放を保証
+ *   - updateStageVisuals() 内の露出アイテム表示を「Y軸回転廃止・正面見下ろし固定＋穏やか上下ボビング＆控えめスケール脈動」へ変更し、初代16x16ドット絵パネルの判読性を最大化
+ *   - 循環参照ゼロのマルチプレイ専用・敗者永続アイテムドロップ関数 dropDefeatedPlayerItems(victimSlot)（最大3個・周囲空きマス近傍探索・0.65s誤爆保護付・ソロ時完全無動作）を実装
+ *   - 上記以外のO(1)プール・4色ロボ構築・スロット不変追従・扉ビジュアル・エンティティスポナーは v2.2 のまま 100% 維持
  *
  * @history
+ *   - v2.2 (Phase V5): 循環参照ゼロの resolveLocalPlayer() を追加し、updateShadowCameraFollow() および updateStageVisuals() のリモコンターゲットリング参照対象をスロット不変ローカル自機へ修正
  *   - v2.1 (Phase U3): materials.js (v2.1) の configureBlastMeshVariant() と連動し、acquireBlastMesh(wx, wz, dirIdx, isEnd)・clearBlasts()・releaseBlastMesh()・rebuildStageAfterContextRestore() を3種十字爆風バリアントへ整合
  *   - v2.0 (Phase 8): 縦型スクロールボンバーマン用 3Dグリッドワールド・InstancedMesh・無改造 robo_model.glb 4色構築・全確保配列基準 O(1) 粒子(96)/爆風(64)/爆弾(24)プール・WebGL コンテキストロスト非破壊再構築を実装
  *
@@ -24,6 +27,10 @@ import {
   MAX_PARTICLES,
   MAX_BLAST_POOL,
   MAX_BOMB_POOL,
+  FIRE_MIN,
+  BOMB_MIN,
+  ITEM_TYPES,
+  ITEM_META,
   ENEMY_META,
   ENEMY_BASE_FLOAT_Y,
   PERFECT_MAN_WARN_SEC,
@@ -51,6 +58,7 @@ import {
 
 import {
   THREE,
+  markSharedTexturesForRestore,
   getSharedBoxGeo,
   getSharedStandardMat,
   getSharedBasicMat,
@@ -62,9 +70,13 @@ import {
   createRemoteTargetRingMesh,
   createBlastMesh,
   configureBlastMeshVariant,
+  getHardWallMaterial,
+  getSoftBrickCrackedMaterial,
   createSoftBrickMesh,
   createDoorMesh,
   applyDoorVisualState,
+  createPressureWarningMesh,
+  createPressureBlockMesh,
   createEnemyMesh,
   createItemMesh,
   createPlayerAuraMesh,
@@ -127,9 +139,30 @@ let contextRestoredCallback = null;
 /** InstancedMesh 行列生成用の事前確保ダミーオブジェクト（ゼロアロケーション） */
 const _instDummy = new THREE.Object3D();
 
-/** シャドウマップ（1024x1024・範囲 20x20）の1テクセル刻み幅（影泳ぎ防止） */
-const SHADOW_RANGE = 20;
+/** シャドウマップ（1024x1024・範囲 28x28：仰角57度カメラ縦可視幅の端まで影切れゼロ）の1テクセル刻み幅 */
+const SHADOW_RANGE = 28;
 const SHADOW_TEXEL = SHADOW_RANGE / 1024;
+
+/** 短期演出＆サドンデス プレッシャーブロック管理ステート（clearStageWorld() で全冪等クリア） */
+const BRICK_CRUMBLE_DURATION_SEC = 0.24;
+const ENEMY_DEATH_DURATION_SEC = 0.30;
+const PRESSURE_DROP_START_Y = 6.5;
+const PRESSURE_DROP_DURATION_SEC = 0.18;
+
+const crumblingBricks = [];         // { mesh, x, z, life, maxLife }
+const dyingEnemyAnims = [];         // { mesh, startY, baseScale, life, maxLife }
+const pressureWarningsMap = new Map(); // cellIdx -> THREE.Mesh
+const pressureBlocksMap = new Map();   // cellIdx -> THREE.Group
+const fallingPressureBlocks = [];      // { mesh, x, z, elapsed, duration, brickHex }
+
+/** マルチ敗者ドロップ用の近傍空きセル探索オフセット（距離順・ゼロアロケーション） */
+const _dropSearchOffsets = Object.freeze([
+  [0, 0], [1, 0], [-1, 0], [0, 1], [0, -1],
+  [1, 1], [-1, 1], [1, -1], [-1, -1],
+  [2, 0], [-2, 0], [0, 2], [0, -2],
+  [2, 1], [-2, 1], [2, -1], [-2, -1],
+  [1, 2], [-1, 2], [1, -2], [-1, -2]
+]);
 
 /**
  * スロット不変のローカル自機参照を O(4) で解決（マルチ Slot 1〜3 ゲスト追従対応・循環参照ゼロ）
@@ -144,7 +177,7 @@ function resolveLocalPlayer() {
 }
 
 /* ============================================================================
- * 2. 全確保配列基準の冪等 O(1) メッシュプール（粒子96・爆風64・爆弾24）
+ * 2. 全確保配列基準の冪等 O(1) メッシュプール（粒子96・爆風112・爆弾24）
  *    ※第5章 5.1 厳守：全クリア時は論理配列ではなく allMeshes 全件を走査して
  *      強制非表示＋Free List 全件再構築（残留ゴミ・プール目減りを物理根絶）
  * ========================================================================== */
@@ -159,7 +192,7 @@ const bombAllMeshes = [];
 const bombFreeList = [];
 
 /**
- * パーティクル(96)・爆風(64)・爆弾(24)の事前確保プールを一括初期化（初回起動時のみ生成）
+ * パーティクル(96)・爆風(112)・爆弾(24)の事前確保プールを一括初期化（初回起動時のみ生成）
  */
 function initAllMeshPools() {
   // 1) パーティクルプール（96）
@@ -177,7 +210,7 @@ function initAllMeshPools() {
     }
   }
 
-  // 2) 爆風プール（64）
+  // 2) 爆風プール（112）
   blastAllMeshes.length = 0;
   blastFreeList.length = 0;
   if (world3D.blastPoolGroup) {
@@ -226,7 +259,7 @@ export function clearParticles() {
 }
 
 /**
- * 全64個の事前確保爆風メッシュを強制非表示化し空きプールを完全再構築（冪等クリア）
+ * 全112個の事前確保爆風メッシュを強制非表示化し空きプールを完全再構築（冪等クリア）
  */
 export function clearBlasts() {
   for (let i = 0; i < entities.blasts.length; i++) {
@@ -464,8 +497,8 @@ export function initWorld(containerEl, callbacks = {}) {
   const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x0b1a16);
-  scene.fog = new THREE.Fog(0x0b1a16, 36, 86);
+  scene.background = new THREE.Color(0x09240b);
+  scene.fog = new THREE.Fog(0x09240b, 36, 86);
 
   const camera = new THREE.PerspectiveCamera(CAMERA_FOV, w / Math.max(1, h), 0.1, 140);
   camera.position.set(0, 18, 12);
@@ -502,7 +535,7 @@ export function initWorld(containerEl, callbacks = {}) {
   dirLight.shadow.camera.top = halfRange;
   dirLight.shadow.camera.bottom = -halfRange;
   dirLight.shadow.camera.near = 2;
-  dirLight.shadow.camera.far = 42;
+  dirLight.shadow.camera.far = 48;
   dirLight.shadow.bias = -0.0005;
   scene.add(dirLight);
   scene.add(dirLight.target);
@@ -564,7 +597,8 @@ export function initWorld(containerEl, callbacks = {}) {
 
   canvasEl.addEventListener('webglcontextrestored', () => {
     gameState.isContextLost = false;
-    console.info('[World] WebGL context restored. Rebuilding environment & meshes.');
+    console.info('[World] WebGL context restored. Rebuilding environment, shared textures & meshes.');
+    markSharedTexturesForRestore();
     buildSceneEnvironment();
     if (contextRestoredCallback) {
       contextRestoredCallback();
@@ -609,7 +643,7 @@ export function renderScene() {
  * ========================================================================== */
 
 /**
- * 全4スロット分のロボットモデルを構築（無改造 robo_model.glb・Root_Scene 0.35正規化・scale 0.22）
+ * 全4スロット分のロボットモデルを構築（無改造 robo_model.glb・Root_Scene 0.35正規化・scale 0.245）
  * @param {object|null} gltf
  */
 export function setupCharactersFromGltf(gltf) {
@@ -760,16 +794,56 @@ export function syncInitialCharacterTransforms() {
 }
 
 /* ============================================================================
- * 5. 縦型スクロール迷路 3D 地形構築（InstancedMesh バッチ＋ソフトレンガ＋扉）
+ * 5. 縦型スクロール迷路 3D 地形構築（初代ベベル InstancedMesh＋1メッシュレンガ＋扉＋演出管理）
  * ========================================================================== */
 
 /**
- * 既存のステージ地形・エンティティ・3種プールをすべて安全解放（冪等クリア）
+ * 既存のステージ地形・エンティティ・3種プール・崩壊/撃破演出・プレッシャーブロックをすべて安全解放（冪等クリア）
  */
 export function clearStageWorld() {
   clearParticles();
   clearBlasts();
   clearBombs();
+
+  // 崩壊中レンガ演出の確実解放
+  for (let i = 0; i < crumblingBricks.length; i++) {
+    const item = crumblingBricks[i];
+    if (item && item.mesh) {
+      if (item.mesh.parent) item.mesh.parent.remove(item.mesh);
+      disposeHierarchy(item.mesh);
+      item.mesh = null;
+    }
+  }
+  crumblingBricks.length = 0;
+
+  // 敵スピン消滅演出の確実解放
+  for (let i = 0; i < dyingEnemyAnims.length; i++) {
+    const item = dyingEnemyAnims[i];
+    if (item && item.mesh) {
+      if (item.mesh.parent) item.mesh.parent.remove(item.mesh);
+      disposeHierarchy(item.mesh);
+      item.mesh = null;
+    }
+  }
+  dyingEnemyAnims.length = 0;
+
+  // サドンデス プレッシャーブロック予告＆落下ブロックの確実解放
+  pressureWarningsMap.forEach((mesh) => {
+    if (mesh) {
+      if (mesh.parent) mesh.parent.remove(mesh);
+      disposeHierarchy(mesh);
+    }
+  });
+  pressureWarningsMap.clear();
+
+  pressureBlocksMap.forEach((mesh) => {
+    if (mesh) {
+      if (mesh.parent) mesh.parent.remove(mesh);
+      disposeHierarchy(mesh);
+    }
+  });
+  pressureBlocksMap.clear();
+  fallingPressureBlocks.length = 0;
 
   if (world3D.remoteTargetRing) {
     world3D.remoteTargetRing.visible = false;
@@ -790,8 +864,8 @@ export function clearStageWorld() {
 
 /**
  * 現在の stageRuntime（grid / cols / rows / stageDef / door）から 3D 地形を一括構築する
- * - 静的床（チェッカー2色）とハードウォール（外周壁＋格子柱）は InstancedMesh(frustumCulled=false) で極限省ドローコール
- * - ソフトレンガは破壊時に個別消去するため softBrickMap で個別管理
+ * - 静的床（チェッカー2色）とハードウォール（外周壁＋格子柱：初代ベベル1本・高さ0.68u）は InstancedMesh(frustumCulled=false) で極限省ドローコール
+ * - ソフトレンガは破壊時にひび割れ崩壊アニメへ移行するため softBrickMap で個別管理（1メッシュ/個）
  */
 export function buildStageWorld() {
   if (!world3D.stageGroup || !world3D.scene) return;
@@ -803,11 +877,11 @@ export function buildStageWorld() {
   const cols = stageRuntime.cols || 11;
   const rows = stageRuntime.rows || 25;
   const theme = stageDef.theme || {
-    bgHex: 0x0b1a16,
-    floorA: 0x164e3f,
-    floorB: 0x134436,
-    wallHex: 0x64748b,
-    brickHex: 0xb45309
+    bgHex: 0x09240b,
+    floorA: 0x166e1a,
+    floorB: 0x125e16,
+    wallHex: 0x9ea8b4,
+    brickHex: 0xdedad2
   };
 
   // 1) 背景色＆霧色（テーマ準拠のフラット暗色）
@@ -897,47 +971,27 @@ export function buildStageWorld() {
   buildFloorInstances(floorAPositions, floorAMat);
   buildFloorInstances(floorBPositions, floorBMat);
 
-  // 4b) ハードウォール（外周壁＋格子柱）InstancedMesh（本体＋上面メタリックキャップ計2個）
+  // 4b) 初代グレー立体ベベル・ハードウォール（外周壁＋格子柱）InstancedMesh 1本（高さ 0.68u）
   const wallCount = wallPositions.length / 2;
   if (wallCount > 0) {
-    const wallBodyGeo = getSharedBoxGeo(TILE_SIZE * 0.96, 0.78, TILE_SIZE * 0.96);
-    const wallBodyMat = getSharedStandardMat(`hard_wall_body_${theme.wallHex}`, {
-      color: theme.wallHex,
-      roughness: 0.42,
-      metalness: 0.48
-    });
+    const wallBodyGeo = getSharedBoxGeo(TILE_SIZE * 0.96, 0.68, TILE_SIZE * 0.96);
+    const wallBodyMat = getHardWallMaterial(theme.wallHex);
     const wallBodyInst = new THREE.InstancedMesh(wallBodyGeo, wallBodyMat, wallCount);
     wallBodyInst.castShadow = true;
     wallBodyInst.receiveShadow = true;
     wallBodyInst.frustumCulled = false;
-
-    const wallCapGeo = getSharedBoxGeo(TILE_SIZE * 0.86, 0.08, TILE_SIZE * 0.86);
-    const wallCapMat = getSharedStandardMat('hard_wall_cap_bright', {
-      color: 0xcbd5e1,
-      roughness: 0.30,
-      metalness: 0.55
-    });
-    const wallCapInst = new THREE.InstancedMesh(wallCapGeo, wallCapMat, wallCount);
-    wallCapInst.receiveShadow = true;
-    wallCapInst.frustumCulled = false;
 
     _instDummy.rotation.set(0, 0, 0);
     _instDummy.scale.set(1, 1, 1);
     for (let i = 0; i < wallCount; i++) {
       const wx = wallPositions[i * 2];
       const wz = wallPositions[i * 2 + 1];
-      _instDummy.position.set(wx, 0.39, wz);
+      _instDummy.position.set(wx, 0.34, wz);
       _instDummy.updateMatrix();
       wallBodyInst.setMatrixAt(i, _instDummy.matrix);
-
-      _instDummy.position.set(wx, 0.80, wz);
-      _instDummy.updateMatrix();
-      wallCapInst.setMatrixAt(i, _instDummy.matrix);
     }
     wallBodyInst.instanceMatrix.needsUpdate = true;
-    wallCapInst.instanceMatrix.needsUpdate = true;
     world3D.stageGroup.add(wallBodyInst);
-    world3D.stageGroup.add(wallCapInst);
   }
 
   // 5) 出口の扉構築（ソロ通常面のみ存在・未露出時はレンガ下で非表示待機）
@@ -954,7 +1008,8 @@ export function buildStageWorld() {
 }
 
 /**
- * 指定マスのソフトブロック（レンガ）3Dメッシュを破壊除去し破片パーティクルを放出
+ * 指定マスのソフトブロック（レンガ）をひび割れ崩壊アニメ（0.24s）へ移行し破片パーティクルを放出
+ * ※論理上の空きマス化・アイテム露出は呼び出し元で即時完了済み（当たり判定・テンポ遅延ゼロ）
  * @param {number} col
  * @param {number} row
  */
@@ -962,19 +1017,123 @@ export function destroySoftBrickVisual(col, row) {
   const cols = stageRuntime.cols || 11;
   const rows = stageRuntime.rows || 25;
   const idx = gridIndex(col, row, cols);
+  const wx = gridToWorldX(col, cols);
+  const wz = gridToWorldZ(row, rows);
+  const themeBrickHex = (stageRuntime.stageDef && stageRuntime.stageDef.theme)
+    ? stageRuntime.stageDef.theme.brickHex
+    : 0xdedad2;
+
   const brick = world3D.softBrickMap.get(idx);
   if (brick) {
-    if (brick.parent) brick.parent.remove(brick);
-    disposeHierarchy(brick);
     world3D.softBrickMap.delete(idx);
+    const brickBody = (brick.userData && brick.userData.brickMesh) || brick.getObjectByName('soft-brick-body');
+    const safeHex = (brick.userData && Number.isFinite(brick.userData.brickHex))
+      ? brick.userData.brickHex
+      : themeBrickHex;
+    if (brickBody) {
+      brickBody.material = getSoftBrickCrackedMaterial(safeHex);
+    }
+    crumblingBricks.push({
+      mesh: brick,
+      x: wx,
+      z: wz,
+      life: BRICK_CRUMBLE_DURATION_SEC,
+      maxLife: BRICK_CRUMBLE_DURATION_SEC
+    });
   }
+
+  spawnParticles(wx, 0.36, wz, themeBrickHex, 10, 4.4);
+}
+
+/**
+ * 撃破された敵キャラクターの3Dメッシュを「ピョンと跳ねてクルクル吹っ飛び消滅（0.30s）」演出へ移行
+ * ※論理配列 entities.enemies からは即時除外済みのため当たり判定・扉開錠への遅延はゼロ
+ * @param {THREE.Object3D|null|undefined} mesh
+ */
+export function startEnemyDeathAnimation(mesh) {
+  if (!mesh) return;
+  if (!mesh.parent && world3D.entityGroup) {
+    world3D.entityGroup.add(mesh);
+  }
+  mesh.visible = true;
+  dyingEnemyAnims.push({
+    mesh,
+    startY: safeFinite(mesh.position.y, 0),
+    baseScale: Math.max(0.2, safeFinite(mesh.scale.x, 0.88)),
+    life: ENEMY_DEATH_DURATION_SEC,
+    maxLife: ENEMY_DEATH_DURATION_SEC
+  });
+}
+
+/**
+ * マルチ・サドンデス用：指定マス床面へ赤警告枠を表示（重複生成防止）
+ * @param {number} col
+ * @param {number} row
+ */
+export function showPressureWarningVisual(col, row) {
+  if (!world3D.stageGroup) return;
+  const cols = stageRuntime.cols || 11;
+  const rows = stageRuntime.rows || 19;
+  const idx = gridIndex(col, row, cols);
+  if (pressureWarningsMap.has(idx) || pressureBlocksMap.has(idx)) return;
+
+  const warnMesh = createPressureWarningMesh();
+  warnMesh.position.set(gridToWorldX(col, cols), 0.03, gridToWorldZ(row, rows));
+  world3D.stageGroup.add(warnMesh);
+  pressureWarningsMap.set(idx, warnMesh);
+}
+
+/**
+ * マルチ・サドンデス用：指定マスの赤警告枠を安全除去
+ * @param {number} col
+ * @param {number} row
+ */
+export function hidePressureWarningVisual(col, row) {
+  const cols = stageRuntime.cols || 11;
+  const idx = gridIndex(col, row, cols);
+  const warnMesh = pressureWarningsMap.get(idx);
+  if (!warnMesh) return;
+  if (warnMesh.parent) warnMesh.parent.remove(warnMesh);
+  disposeHierarchy(warnMesh);
+  pressureWarningsMap.delete(idx);
+}
+
+/**
+ * マルチ・サドンデス用：指定マスへ落下ハードブロック（高さ 0.68u）を配置
+ * @param {number} col
+ * @param {number} row
+ * @param {boolean} [immediate=false] true で落下演出なし即時設置（Late Join / 復帰追いつき用）
+ */
+export function spawnPressureBlockVisual(col, row, immediate = false) {
+  if (!world3D.stageGroup) return;
+  const cols = stageRuntime.cols || 11;
+  const rows = stageRuntime.rows || 19;
+  const idx = gridIndex(col, row, cols);
+
+  hidePressureWarningVisual(col, row);
+  if (pressureBlocksMap.has(idx)) return;
 
   const wx = gridToWorldX(col, cols);
   const wz = gridToWorldZ(row, rows);
-  const brickHex = (stageRuntime.stageDef && stageRuntime.stageDef.theme)
-    ? stageRuntime.stageDef.theme.brickHex
-    : 0xb45309;
-  spawnParticles(wx, 0.42, wz, brickHex, 10, 4.4);
+  const wallHex = (stageRuntime.stageDef && stageRuntime.stageDef.theme)
+    ? stageRuntime.stageDef.theme.wallHex
+    : 0x9ea8b4;
+
+  const blockMesh = createPressureBlockMesh(wallHex);
+  blockMesh.position.set(wx, immediate ? 0 : PRESSURE_DROP_START_Y, wz);
+  world3D.stageGroup.add(blockMesh);
+  pressureBlocksMap.set(idx, blockMesh);
+
+  if (!immediate) {
+    fallingPressureBlocks.push({
+      mesh: blockMesh,
+      x: wx,
+      z: wz,
+      elapsed: 0,
+      duration: PRESSURE_DROP_DURATION_SEC,
+      wallHex
+    });
+  }
 }
 
 /**
@@ -987,7 +1146,7 @@ export function revealDoorVisual() {
 }
 
 /**
- * 出口の扉の開錠状態（赤封印 ⇔ エメラルドグリーン発光＋緑光柱）を同期
+ * 出口の扉の開錠状態（クラシック木製封印 ⇔ 黄金エメラルド発光＋緑光柱）を同期
  * @param {boolean} isOpen
  */
 export function setDoorOpenVisual(isOpen) {
@@ -996,7 +1155,7 @@ export function setDoorOpenVisual(isOpen) {
 }
 
 /* ============================================================================
- * 6. エンティティ個別スポナー ＆ メッシュ安全削除（インプレース配列更新）
+ * 6. エンティティ個別スポナー・メッシュ安全削除・マルチ敗者アイテムドロップ（循環参照ゼロ）
  * ========================================================================== */
 
 /**
@@ -1065,7 +1224,7 @@ export function spawnEnemyEntity(enemyType, col, row, options = {}) {
 }
 
 /**
- * 露出済みアイテム（または隠しアイテム）を1個生成して entities.items へ登録（デバッグドロップ等でも利用）
+ * 露出済みアイテム（または隠しアイテム）を1個生成して entities.items へ登録（デバッグドロップ・マルチ敗者ドロップ兼用）
  * @param {string} itemType ITEM_TYPES のいずれか
  * @param {number} col
  * @param {number} row
@@ -1100,6 +1259,92 @@ export function spawnItemEntity(itemType, col, row, revealed = true, protectUnti
   };
   entities.items.push(item);
   return item;
+}
+
+/**
+ * 【マルチ対戦限定・ホスト権威呼び出し用】撃破されたプレイヤーの永続強化アイテム（火力・爆弾・スピード）を
+ * 周囲の安全な空きマスへ最大3個までドロップする（循環参照ゼロ・ソロ時完全無動作）
+ * @param {number} victimSlot 0..3
+ * @returns {number} 実際にドロップされたアイテム個数（0..3）
+ */
+export function dropDefeatedPlayerItems(victimSlot) {
+  if (gameState.mode !== 'multi' || gameState.phase !== 'playing') return 0;
+
+  const s = clamp(Math.floor(safeFinite(victimSlot, 0)), 0, MAX_PLAYERS - 1);
+  const victim = players[s];
+  if (!victim) return 0;
+
+  const dropTypes = [];
+  let fireExtra = Math.max(0, Math.floor(safeFinite(victim.fireRange, FIRE_MIN)) - FIRE_MIN);
+  let bombExtra = Math.max(0, Math.floor(safeFinite(victim.maxBombs, BOMB_MIN)) - BOMB_MIN);
+  let hasSpeed = Boolean(victim.hasSpeedUp);
+
+  // 最大3個をバランス良く抽出（スピード優先＋火力・爆弾交互）
+  if (hasSpeed && dropTypes.length < 3) {
+    dropTypes.push(ITEM_TYPES.SPEED);
+    hasSpeed = false;
+  }
+  while (dropTypes.length < 3 && (fireExtra > 0 || bombExtra > 0)) {
+    if (fireExtra > 0 && dropTypes.length < 3) {
+      dropTypes.push(ITEM_TYPES.FIRE);
+      fireExtra -= 1;
+    }
+    if (bombExtra > 0 && dropTypes.length < 3) {
+      dropTypes.push(ITEM_TYPES.BOMB);
+      bombExtra -= 1;
+    }
+  }
+
+  // 二重ドロップ防止のため対象プレイヤーの永続強化値を初期値へクリア
+  victim.fireRange = FIRE_MIN;
+  victim.maxBombs = BOMB_MIN;
+  victim.hasSpeedUp = false;
+
+  if (dropTypes.length === 0) return 0;
+
+  const cols = stageRuntime.cols || 11;
+  const rows = stageRuntime.rows || 19;
+  const baseCol = clamp(Math.floor(safeFinite(victim.col, 1)), 1, cols - 2);
+  const baseRow = clamp(Math.floor(safeFinite(victim.row, 1)), 1, rows - 2);
+  const protectUntil = gameState.simTimeSec + 0.65;
+
+  // 周囲空きセルから既存アイテム・生存爆弾と重複しない候補を選出
+  const usedCellKeys = new Set();
+  for (let i = 0; i < entities.items.length; i++) {
+    const it = entities.items[i];
+    if (it && !it.collected && !it.destroyed) {
+      usedCellKeys.add(gridIndex(it.col, it.row, cols));
+    }
+  }
+  for (let i = 0; i < entities.bombs.length; i++) {
+    const b = entities.bombs[i];
+    if (b && b.alive) {
+      usedCellKeys.add(gridIndex(b.col, b.row, cols));
+    }
+  }
+
+  let droppedCount = 0;
+  for (let o = 0; o < _dropSearchOffsets.length && droppedCount < dropTypes.length; o++) {
+    const c = baseCol + _dropSearchOffsets[o][0];
+    const r = baseRow + _dropSearchOffsets[o][1];
+    if (c <= 0 || c >= cols - 1 || r <= 0 || r >= rows - 1) continue;
+    if (isHardWallCell(c, r, cols, rows)) continue;
+
+    const idx = gridIndex(c, r, cols);
+    if (stageRuntime.grid[idx] !== CELL_TYPE.EMPTY) continue;
+    if (usedCellKeys.has(idx)) continue;
+
+    const itemType = dropTypes[droppedCount];
+    const spawned = spawnItemEntity(itemType, c, r, true, protectUntil);
+    if (spawned) {
+      usedCellKeys.add(idx);
+      const meta = ITEM_META[itemType] || ITEM_META[ITEM_TYPES.FIRE];
+      spawnParticles(spawned.x, 0.35, spawned.z, meta.iconHex, 8, 4.0);
+      droppedCount += 1;
+    }
+  }
+
+  return droppedCount;
 }
 
 /**
@@ -1151,12 +1396,15 @@ export function populateStageEntities(layout) {
 
 /**
  * 進行中の論理配列（stageRuntime.grid / entities.bombs / blasts / enemies / items / door）を
- * 一切消去せず、3D地形および生存中全エンティティのメッシュのみをシームレス再構築する
+ * 一切消去せず、共有プロシージャルテクスチャ再アップロードおよび3D地形・生存全エンティティのメッシュを再構築
  */
 export function rebuildStageAfterContextRestore() {
   if (!stageRuntime.stageDef || !world3D.stageGroup || !world3D.entityGroup) return;
 
-  // 1) 地形（床・外周壁・格子柱・残存レンガ・扉）を再構築
+  // 0) 共有プロシージャル CanvasTexture 群を GPU 再アップロード対象へマーク
+  markSharedTexturesForRestore();
+
+  // 1) 地形（床・外周壁・格子柱・落下済みプレッシャー壁・残存レンガ・扉）を再構築
   buildStageWorld();
 
   // 2) 生存中ボムへプールからメッシュ再割当
@@ -1228,7 +1476,8 @@ export function rebuildStageAfterContextRestore() {
  * ========================================================================== */
 
 /**
- * 扉の開錠リング＆光柱・露出アイテム回転＆ボビング・リモコンターゲットリング・
+ * 扉開錠演出・正面固定16x16アイテムパネルボビング・ソフトレンガひび割れ崩壊・
+ * 敵スピン吹っ飛び消滅・プレッシャーブロック予告＆落下・リモコンターゲットリング・
  * プレイヤー無敵／耐火／デバッグGODオーラを秒ベースで滑らかに更新する
  * @param {number} dt 秒
  * @param {number} simTimeSec 仮想時計（秒）
@@ -1250,14 +1499,100 @@ export function updateStageVisuals(dt, simTimeSec) {
     }
   }
 
-  // 2) 露出済みアイテムの回転＆上下ボビング
+  // 2) 露出済み初代16x16ドット絵アイテムパネル：正面見下ろし固定（回転なし）＋穏やか上下ボビング＆控えめ脈動
   for (let i = 0; i < entities.items.length; i++) {
     const it = entities.items[i];
     if (!it || !it.revealed || it.collected || it.destroyed || !it.mesh) continue;
     const icon = it.mesh.getObjectByName('item-icon');
     if (icon) {
-      icon.rotation.y = t * 2.4 + it.id * 0.7;
-      icon.position.y = 0.46 + Math.sin(t * 4.2 + it.id) * 0.06;
+      const isTemp = Boolean(it.mesh.userData && it.mesh.userData.isTemporaryItem);
+      icon.rotation.y = 0;
+      icon.position.y = 0.06 + Math.sin(t * 3.8 + it.id) * 0.045;
+      const pulseSpeed = isTemp ? 6.8 : 4.2;
+      const pulseAmp = isTemp ? 0.045 : 0.025;
+      const s = 1.0 + Math.sin(t * pulseSpeed + it.id) * pulseAmp;
+      icon.scale.set(s, 1.0, s);
+    }
+  }
+
+  // 2.5) ソフトブロックひび割れ崩壊アニメ更新（0.24s：振動フラッシュ → 崩落収縮解放）
+  for (let i = crumblingBricks.length - 1; i >= 0; i--) {
+    const cb = crumblingBricks[i];
+    cb.life -= safeDt;
+    if (cb.life <= 0) {
+      if (cb.mesh) {
+        if (cb.mesh.parent) cb.mesh.parent.remove(cb.mesh);
+        disposeHierarchy(cb.mesh);
+        cb.mesh = null;
+      }
+      swapRemoveAt(crumblingBricks, i);
+      continue;
+    }
+    const p = clamp(1.0 - (cb.life / cb.maxLife), 0, 1);
+    if (cb.mesh) {
+      if (p < 0.35) {
+        const vib = Math.sin(p * 55.0) * 0.045;
+        const pop = 1.0 + (p / 0.35) * 0.06;
+        cb.mesh.position.set(cb.x + vib, 0, cb.z);
+        cb.mesh.scale.set(pop, pop, pop);
+      } else {
+        const u = (p - 0.35) / 0.65;
+        const sXZ = Math.max(0.05, 1.0 - u * 0.72);
+        const sY = Math.max(0.04, 1.0 - u * 0.92);
+        cb.mesh.position.set(cb.x, -u * 0.08, cb.z);
+        cb.mesh.scale.set(sXZ, sY, sXZ);
+      }
+    }
+  }
+
+  // 2.6) 敵やられ「びっくりクルクル吹っ飛び」演出更新（0.30s）
+  for (let i = dyingEnemyAnims.length - 1; i >= 0; i--) {
+    const de = dyingEnemyAnims[i];
+    de.life -= safeDt;
+    if (de.life <= 0) {
+      if (de.mesh) {
+        removeEntityMesh(de.mesh);
+        de.mesh = null;
+      }
+      swapRemoveAt(dyingEnemyAnims, i);
+      continue;
+    }
+    const p = clamp(1.0 - (de.life / de.maxLife), 0, 1);
+    if (de.mesh) {
+      const hopY = Math.sin(p * Math.PI) * 0.72;
+      de.mesh.position.y = de.startY + hopY;
+      de.mesh.rotation.y += safeDt * 24.0;
+      de.mesh.rotation.x += safeDt * 8.0;
+      const shrink = p < 0.45 ? (1.0 + p * 0.22) : Math.max(0.05, (1.0 - (p - 0.45) / 0.55) * 1.1);
+      de.mesh.scale.setScalar(de.baseScale * shrink);
+    }
+  }
+
+  // 2.7) マルチ・サドンデス 赤警告枠の高速脈動＆落下プレッシャーブロック着地アニメ更新
+  if (pressureWarningsMap.size > 0) {
+    const warnPulse = 0.92 + Math.abs(Math.sin(t * 16.0)) * 0.10;
+    const warnVisible = (Math.floor(t * 14.0) % 2) === 0;
+    pressureWarningsMap.forEach((warnMesh) => {
+      if (!warnMesh) return;
+      warnMesh.visible = warnVisible;
+      warnMesh.scale.set(warnPulse, 1.0, warnPulse);
+    });
+  }
+
+  for (let i = fallingPressureBlocks.length - 1; i >= 0; i--) {
+    const fb = fallingPressureBlocks[i];
+    fb.elapsed += safeDt;
+    const u = clamp(fb.elapsed / Math.max(0.01, fb.duration), 0, 1);
+    if (fb.mesh) {
+      // 重力加速落下（ease-in 2乗）でドスンと着地
+      fb.mesh.position.y = PRESSURE_DROP_START_Y * (1.0 - u * u);
+    }
+    if (u >= 1.0) {
+      if (fb.mesh) {
+        fb.mesh.position.y = 0;
+      }
+      spawnParticles(fb.x, 0.22, fb.z, fb.wallHex, 6, 3.6);
+      swapRemoveAt(fallingPressureBlocks, i);
     }
   }
 

@@ -1,12 +1,12 @@
 /**
  * constants.js
- * @version v2.1 (High-Visibility 4-Color Robot Palette & Blast Pool Expansion 64->112 - Phase V1)
+ * @version v2.2 (Robot Visibility Camera Angle 57-Deg / FOV 39 / Scale 0.245 Golden-Ratio Tuning - Phase C1)
  * @changes
- *   - ROBOT_COLORS を白柱や全5テーマ暗色床と明確に分離する高視認性新4色パレット（0: YELLOW #fde047/青、1: CYAN #22d3ee/濃紺、2: PINK #f43f8e/黄、3: LIME #a3e635/濃スレート）へ刷新（ROBOT_COLOR_CSS 自動連動）
- *   - MAX_BLAST_POOL を 64 → 112 へ拡張し、4人マルチ最大火力同時起爆や10連ドミノ誘爆時の爆風プール枯渇を完全防止
- *   - ヘッダーへ @history 来歴セクションを追加（上記以外の全定数・ユーティリティは v2.0 のまま 100% 維持）
+ *   - ロボットの立ち姿・手足の動き・3種表情モーフの視認性を現行比 +58.6% 向上させつつ壁裏オクルージョン悪化を防ぐため、3Dカメラ定数（CAMERA_FOV: 44 → 39、CAMERA_ELEVATION_DEG: 68 → 57、CAMERA_LEAD_Z: -1.8 → -1.2）およびロボット表示スケール（ROBOT_MODEL_SCALE: 0.22 → 0.245、当たり判定 PLAYER_RADIUS=0.34 は完全無変更）を黄金比へ更新
+ *   - 上記4定数以外の全定数・4色パレット・プール上限・アイテム/敵定義・安全ユーティリティは v2.1 のまま 100% 維持
  *
  * @history
+ *   - v2.1 (Phase V1): ROBOT_COLORS を高視認性新4色パレット（YELLOW / CYAN / PINK / LIME）へ刷新し、MAX_BLAST_POOL を 64 → 112 へ拡張
  *   - v2.0 (Phase 1): 縦型スクロールボンバーマン用コア定数（https://norion3.github.io/bom/・グリッド寸法・仰角68度カメラ・60fps描画上限・プール上限・4色パレット・初代8アイテム＆8敵・連鎖倍率・PlatformDetector / SafeStorage / 安全ユーティリティ）を実装
  *
  * Tier 1 基盤モジュール：アプリケーション全体で共有する不変定数・環境判定・安全ユーティリティ
@@ -61,10 +61,10 @@ export const DIRS_4 = Object.freeze([
   Object.freeze({ name: 'right', dc:  1, dr:  0, rotY:  Math.PI * 0.5 })
 ]);
 
-/** 3Dカメラ設計定数（仰角 68度・下端基準手前外壁見切れ 0px・上方向先行注視） */
-export const CAMERA_FOV = 44;
-export const CAMERA_ELEVATION_DEG = 68;
-export const CAMERA_LEAD_Z = -1.8;
+/** 3Dカメラ設計定数（仰角 57度・FOV 39度望遠寄り・下端基準手前外壁見切れ 0px・上方向先行注視） */
+export const CAMERA_FOV = 39;
+export const CAMERA_ELEVATION_DEG = 57;
+export const CAMERA_LEAD_Z = -1.2;
 
 /** Retina DPR 上限（3D WebGL 最大 2x 制限） */
 export const MAX_DPR = 2;
@@ -98,8 +98,8 @@ export const PHYSICS_SUBSTEPS = 2;
 /** 最大プレイ人数（Stage A はスロット0のソロ専用、Stage B で最大4人対応） */
 export const MAX_PLAYERS = 4;
 
-/** 無改造 robo_model.glb の1マス最適化スケール（高さ 0.99u・1マス 1.0u 基準） */
-export const ROBOT_MODEL_SCALE = 0.22;
+/** 無改造 robo_model.glb の1マス最適化スケール（身長 1.10u・壁 0.68u の 1.62倍・横半幅 0.31u < PLAYER_RADIUS 0.34u） */
+export const ROBOT_MODEL_SCALE = 0.245;
 
 /** 高視認性4色ロボットカラーパレット（黄・シアン・ピンク・ライム：3D装甲＆UI＆弾幕バッジ統一SSOT） */
 export const ROBOT_COLORS = Object.freeze([

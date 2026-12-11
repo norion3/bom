@@ -1,12 +1,13 @@
 /**
  * stages.js
- * @version v2.0 (Classic 50-Stage Bomberman Tables, 10 Bonus Stages, Deterministic Vertical Grid Generator & BitMask Packing - Phase 2)
+ * @version v2.1 (Classic Bomberman Authentic Stage Themes & Deterministic Sudden-Death Pressure Spiral Helper - Phase C2)
  * @changes
- *   - 旧タワー地形定義（25m/50m/75m/100m）を初代ボンバーマン忠実の縦型スクロール迷路定義（ソロ 11x25 / マルチ予約 11x19）へ刷新
- *   - 全50面の固定パワーアップパネル割り当て（全8種・初代公式一致）および全50面の敵編成・ソフトブロック密度テーブルを実装
- *   - 5面ごと（5/10/15/20/25/30/35/39/44/49面クリア後）の全10箇所・30秒完全無敵ボーナス面定義（バロム〜ポンタン）を実装
- *   - Math.imul ベースの決定論的 LCG による盤面生成 generateStageLayout() を実装（スタート6マス安全保証・上半分優先の扉配置・マンハッタン距離5以上の敵安全スポーン・マルチ4隅L字安全保証）
- *   - グリッド⇔ワールド座標変換純粋関数および Stage B マルチ同期用 209bit ソフトブロック圧縮／復元ヘルパーを実装
+ *   - 1〜10面およびマルチ基本テーマ（STAGE_THEMES[0]）を初代ボンバーマン忠実カラー（深緑床 #166e1a/#125e16・クール石柱 #9ea8b4・白灰レンガ #dedad2・暗緑背景 #09240b）へ刷新し、11〜50面およびボーナス面もハード壁（クール灰）とソフトレンガ（明るめ白灰）の4重識別を保つ初代調和トーンへ調整
+ *   - マルチプレイ・サドンデス用の決定論的時計回り螺旋座標生成ヘルパー buildPressureSpiralCells(cols, rows) を追加（外周1周目から内側へ時計回り走査・既設格子柱 isHardWallCell 自動スキップ・中央 3x3 最終決戦アリーナ保護）
+ *   - ヘッダーへ @history 来歴セクションを追加（上記以外の全50面アイテム＆敵編成テーブル・ボーナス面定義・決定論的盤面生成・座標変換・209bit盤面圧縮/復元は v2.0 のまま 100% 維持）
+ *
+ * @history
+ *   - v2.0 (Phase 2): 初代ボンバーマン忠実の全50面固定アイテム＆敵編成テーブル・全10箇所30秒無敵ボーナス面・Math.imul 決定論的縦型盤面生成（6マス安全保証/マルチ4隅安全保証）・グリッド⇔ワールド変換・209bit盤面圧縮/復元ヘルパーを実装
  *
  * Tier 1 基盤モジュール：全50面＋ボーナス面の静的定義・決定論的縦型盤面生成・グリッド座標ヘルパー
  */
@@ -207,23 +208,23 @@ const STAGE_ENEMY_ROSTER = Object.freeze([
   [[E.KONDORIA, 1], [E.OVAPE, 2], [E.PASS, 2], [E.PONTAN, 5]]                    // 50
 ]);
 
-/** 10面ごとのテーマ背景＆床色パレット（見やすさ最優先の暗色フロア基調） */
+/** 10面ごとのテーマ背景＆床色パレット（初代ボンバーマン忠実の深色フロア×無彩色ブロック彩度分離） */
 const STAGE_THEMES = Object.freeze([
-  Object.freeze({ name: 'GREEN FIELD',   bgHex: 0x0b1a16, floorA: 0x164e3f, floorB: 0x134436, wallHex: 0x64748b, brickHex: 0xb45309 }), // 1..10
-  Object.freeze({ name: 'BLUE FACTORY',  bgHex: 0x0c1629, floorA: 0x1e3a5f, floorB: 0x172f4f, wallHex: 0x70849c, brickHex: 0xc2410c }), // 11..20
-  Object.freeze({ name: 'AMBER RUINS',   bgHex: 0x1c140d, floorA: 0x452c17, floorB: 0x3b2412, wallHex: 0x78716c, brickHex: 0xa16207 }), // 21..30
-  Object.freeze({ name: 'PURPLE CRYPT',  bgHex: 0x171029, floorA: 0x2e1f54, floorB: 0x251845, wallHex: 0x7c7296, brickHex: 0x9d174d }), // 31..40
-  Object.freeze({ name: 'CRIMSON CORE',  bgHex: 0x220d14, floorA: 0x4c1727, floorB: 0x3e1220, wallHex: 0x806a72, brickHex: 0xb91c1c })  // 41..50
+  Object.freeze({ name: 'GREEN FIELD',   bgHex: 0x09240b, floorA: 0x166e1a, floorB: 0x125e16, wallHex: 0x9ea8b4, brickHex: 0xdedad2 }), // 1..10 & マルチ基本
+  Object.freeze({ name: 'BLUE FACTORY',  bgHex: 0x0a1628, floorA: 0x183a63, floorB: 0x133054, wallHex: 0x9aa6b5, brickHex: 0xdad7d0 }), // 11..20
+  Object.freeze({ name: 'AMBER RUINS',   bgHex: 0x17120a, floorA: 0x3f2e18, floorB: 0x342513, wallHex: 0x9aa2aa, brickHex: 0xe0dcd2 }), // 21..30
+  Object.freeze({ name: 'PURPLE CRYPT',  bgHex: 0x140e24, floorA: 0x2c1d4f, floorB: 0x231640, wallHex: 0x9ca0b4, brickHex: 0xdcd9d4 }), // 31..40
+  Object.freeze({ name: 'CRIMSON CORE',  bgHex: 0x1e0b11, floorA: 0x471725, floorB: 0x39121d, wallHex: 0xa09aa4, brickHex: 0xdfdbd3 })  // 41..50
 ]);
 
-/** ボーナス面専用テーマ（明るく高揚感のあるロイヤルパープル×ゴールド） */
+/** ボーナス面専用テーマ（高揚感のあるロイヤルパープル床×初代調和ストーン） */
 const BONUS_THEME = Object.freeze({
   name: 'BONUS STAGE',
-  bgHex: 0x1a1033,
-  floorA: 0x312e81,
-  floorB: 0x27246b,
-  wallHex: 0x94a3b8,
-  brickHex: 0xd97706
+  bgHex: 0x160e2e,
+  floorA: 0x2e2a78,
+  floorB: 0x242063,
+  wallHex: 0xa3aebc,
+  brickHex: 0xe2ded6
 });
 
 /* ============================================================================
@@ -633,4 +634,65 @@ export function unpackSoftBricksFromBitMask(grid, cols, rows, words) {
       bitPos++;
     }
   }
+}
+
+/* ============================================================================
+ * 7. マルチ・サドンデス プレッシャーブロック用 決定論的時計回り螺旋座標配列
+ * ========================================================================== */
+
+/**
+ * マルチプレイ終盤サドンデス用の時計回り螺旋落下座標列を決定論的に生成する
+ * - 外周1周目（1..cols-2, 1..rows-2）から内側へ時計回り（上辺→右辺→下辺→左辺）に走査
+ * - 既設ハードウォール（格子柱）を自動スキップ
+ * - 盤面中央 3x3（11x19 時は col:4..6, row:8..10）を最終決戦アリーナとして保護除外
+ * @param {number} [cols=GRID_COLS]
+ * @param {number} [rows=MULTI_GRID_ROWS]
+ * @returns {Array<{col: number, row: number}>}
+ */
+export function buildPressureSpiralCells(cols = GRID_COLS, rows = MULTI_GRID_ROWS) {
+  const safeCols = Math.max(5, Math.floor(safeFinite(cols, GRID_COLS)));
+  const safeRows = Math.max(5, Math.floor(safeFinite(rows, MULTI_GRID_ROWS)));
+  const centerCol = Math.floor(safeCols * 0.5);
+  const centerRow = Math.floor(safeRows * 0.5);
+
+  const result = [];
+  let left = 1;
+  let right = safeCols - 2;
+  let top = 1;
+  let bottom = safeRows - 2;
+
+  const tryPush = (c, r) => {
+    if (isHardWallCell(c, r, safeCols, safeRows)) return;
+    if (Math.abs(c - centerCol) <= 1 && Math.abs(r - centerRow) <= 1) return;
+    result.push({ col: c, row: r });
+  };
+
+  while (left <= right && top <= bottom) {
+    // 上辺（左 → 右）
+    for (let c = left; c <= right; c++) {
+      tryPush(c, top);
+    }
+    // 右辺（上+1 → 下）
+    for (let r = top + 1; r <= bottom; r++) {
+      tryPush(right, r);
+    }
+    // 下辺（右-1 → 左）
+    if (top < bottom) {
+      for (let c = right - 1; c >= left; c--) {
+        tryPush(c, bottom);
+      }
+    }
+    // 左辺（下-1 → 上+1）
+    if (left < right) {
+      for (let r = bottom - 1; r > top; r--) {
+        tryPush(left, r);
+      }
+    }
+    left++;
+    right--;
+    top++;
+    bottom--;
+  }
+
+  return result;
 }
