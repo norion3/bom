@@ -1,11 +1,13 @@
 /**
  * entity.js
- * @version v2.6 (Classic Warm-Gold Door Unlock Particle Alignment for Plan B2 - Phase G3)
+ * @version v2.7 (Delegation to secret_bonus.js & multi_match.js - Refactor Phase RF12)
  * @changes
- *   - 案B2（緑光柱・SFリング完全撤去＆奥側ヒンジ開閉木製ドア）に合わせて、updateStageTimeAndDoor() の敵全滅による扉開錠瞬間および debugClearAllEnemies() のデバッグ全滅開錠時のパーティクル色をエメラルド緑（0x34d399）からクラシック暖金（0xfef08a）へ統一
- *   - 上記開錠パーティクル色統一以外のソロシークレット条件トリガー・爆弾起爆・0.05sドミノ誘爆・初代ギザギザ十字爆風アニメ・敵やられ2拍子演出接続・敵8種AI・時間＆扉進行・マルチ180秒決着＆サドンデス・デバッグヘルパーは v2.5 のまま 100% 維持
+ *   - ソロ通常面限定シークレットボーナス3種（RETRO PAD / DEV STAR / MASTER CROWN）の集計・出現トリガーを Phase RF9 で一元集約した ./secret_bonus.js?v=1（recordSecretBombDetonation / recordSecretBrickBroken / recordSecretEnemyKilled）へ委譲
+ *   - マルチ対戦専用ルール（180秒時間管理・残り45秒サドンデス＆圧壊・1〜4位順位決着・registerEntityCallbacks / checkMultiMatchEnd）を Phase RF11 で一元集約した ./multi_match.js?v=1（updateMultiMatchTick）へ委譲し、不要となったマルチ専用定数・ステート・関数および import 参照を除去してスリム化
+ *   - 上記構造リファクタリング以外のソロ制限時間＆200秒ポンタン襲来・ボーナス面30秒進行・案B2出口扉自動開錠＆暖金スパーク・爆弾起爆＆0.05sドミノ誘爆・初代3Dギザギザ十字爆風4段階キレ＆26Hz反転アニメ・敵やられ2拍子演出・敵8種AI・デバッグ検証ヘルパー3種は v2.6 のまま 100% 維持
  *
  * @history
+ *   - v2.6 (Phase G3): 案B2（奥側ヒンジ開閉木製ドア）に合わせて敵全滅開錠瞬間およびデバッグ全滅開錠時のパーティクル色をエメラルド緑（0x34d399）からクラシック暖金（0xfef08a）へ統一
  *   - v2.5 (Phase F8): ソロ通常面限定シークレットボーナス3種（RETRO PAD: 誘爆6回 OR 炸裂18発 / DEV STAR: レンガ無破壊3体撃破 / MASTER CROWN: 全ソフトレンガ100%破壊）の条件トリガーを detonateBomb() / updateBlasts() へ統合
  *   - v2.4 (Phase C6): 敵撃破時の3Dメッシュ処理を startEnemyDeathAnimation(en.mesh) へ接続し、マルチ残り45秒以下のサドンデス・プレッシャーブロック進行（0.85s間隔・0.65s赤警告予告・決定論的追いつき整合・圧壊処理）を統合
  *   - v2.3 (Phase V6): animateBlastMesh() を初代ボンバーマン実機リズム（4段階キレ＋約26Hz det=+1 ギザギザ交互位相反転フリッカー＋長さ固定1本線細絞り収束）へ刷新
@@ -13,7 +15,7 @@
  *   - v2.1 (Phase 30): Stage B マルチプレイ ホスト権威／ゲスト描画分岐・対人自己判定主義（hurtPlayerSlot / killerSlot 伝播）・マルチ敵最寄り追跡・180秒サバイバル/スコア1〜4位決着判定を実装
  *   - v2.0 (Phase 12): 縦型スクロールボンバーマン専用の爆弾・0.05sドミノ誘爆・十字爆風・ソフトレンガ・出口扉・敵8種AI（壁通過リフトアップ・ポンタン炎）・200秒ポンタン襲来・30秒無敵ボーナス面・デバッグ検証ヘルパー3種を実装
  *
- * Tier 3 業務モジュール：爆弾・十字爆風・敵8種AI・扉＆制限時間進行・マルチ決着＆サドンデス・デバッグ検証アクション管理
+ * Tier 3 業務モジュール：爆弾・十字爆風・敵8種AI・ソロ扉＆制限時間進行・デバッグ検証アクション管理
  */
 
 import {
@@ -32,7 +34,6 @@ import {
   DOOR_BLAST_SPAWN_COUNT,
   DOOR_BONUS_ENEMY_SCORE_CAP,
   ITEM_META,
-  SECRET_TYPES,
   ENEMY_TYPES,
   ENEMY_META,
   ENEMY_BASE_FLOAT_Y,
@@ -48,8 +49,7 @@ import {
   worldToGridCol,
   worldToGridRow,
   gridIndex,
-  isHardWallCell,
-  buildPressureSpiralCells
+  isHardWallCell
 } from './stages.js?v=1';
 
 import {
@@ -71,8 +71,6 @@ import {
   releaseBombMesh,
   destroySoftBrickVisual,
   startEnemyDeathAnimation,
-  showPressureWarningVisual,
-  spawnPressureBlockVisual,
   revealDoorVisual,
   setDoorOpenVisual,
   spawnEnemyEntity,
@@ -96,20 +94,25 @@ import {
 
 import {
   getLocalPlayer,
-  trySpawnStageSecret,
   hurtPlayer,
   hurtPlayerSlot,
   triggerBonusStageClear
 } from './player_ctrl.js?v=1';
 
-import { NetworkManager } from './network.js?v=1';
 import {
-  packRankTuple,
-  unpackRankTuple
-} from './net_protocol.js?v=1';
+  recordSecretBombDetonation,
+  recordSecretBrickBroken,
+  recordSecretEnemyKilled
+} from './secret_bonus.js?v=1';
+
+import {
+  updateMultiMatchTick
+} from './multi_match.js?v=1';
+
+import { NetworkManager } from './network.js?v=1';
 
 /* ============================================================================
- * 1. 内部定数・コールバック登録・事前確保ワークバッファ（GCスパイク根絶）
+ * 1. 内部定数・事前確保ワークバッファ（GCスパイク根絶）
  * ========================================================================== */
 
 /** 敵キャラクターの当たり判定半径 */
@@ -120,19 +123,6 @@ const BLAST_HIT_HALF = 0.41;
 
 /** 爆風の距離あたり展開ディレイ（秒：火力5先端でも 0.04s ≒ 2.4F で視覚と判定を両立） */
 const BLAST_DIST_DELAY_SEC = 0.008;
-
-/** マルチ・サドンデス プレッシャーブロック定数（残り45秒開始・0.85秒間隔・0.65秒赤警告予告） */
-const SUDDEN_DEATH_START_SEC = 45.0;
-const PRESSURE_DROP_INTERVAL_SEC = 0.85;
-const PRESSURE_WARN_LEAD_SEC = 0.65;
-
-/** サドンデス進行管理ステート（gameState.sessionId 連動で自動リセット） */
-const pressureState = {
-  sessionId: -1,
-  spiralCells: [],
-  droppedCount: 0,
-  warnedIdx: -1
-};
 
 /** 敵AI方向選択用の事前確保候補バッファ（ゼロアロケーション） */
 const _dirCandidates = [0, 0, 0, 0];
@@ -153,276 +143,8 @@ const _enemyMoveOpts = {
   ignoreBombs: false
 };
 
-/** Tier 4（main.js）連携コールバック */
-const entityCallbacks = {
-  onMultiMatchDecided: null
-};
-
-/** マルチ決着の二重発火防止ガード（gameState.sessionId 連動自動リセット） */
-let multiMatchEndedSessionId = -1;
-
-/**
- * Tier 4（main.js）からマルチ決着通知コールバックを登録
- * @param {{onMultiMatchDecided?: (ranks: Array<object>, reason: string) => void}} [nextCallbacks]
- */
-export function registerEntityCallbacks(nextCallbacks = {}) {
-  entityCallbacks.onMultiMatchDecided =
-    typeof nextCallbacks.onMultiMatchDecided === 'function' ? nextCallbacks.onMultiMatchDecided : null;
-}
-
 /* ============================================================================
- * 1.5 Stage B マルチモード：1〜4位順位算出 ＆ サバイバル／タイムアップ決着判定
- * ========================================================================== */
-
-/**
- * ホスト権威でマルチ試合の1〜4位確定順位を算出し、全ゲストへ MATCH_END を送出＋ローカル通知を実行
- * @param {'survival'|'timeup'} reason
- * @returns {boolean} 実際に決着を発火した場合 true
- */
-function finalizeMultiMatch(reason = 'timeup') {
-  if (gameState.mode !== 'multi' || !NetworkManager.isHost) return false;
-  if (gameState.phase !== 'playing') return false;
-
-  const curSession = Math.floor(safeFinite(gameState.sessionId, 0));
-  if (multiMatchEndedSessionId === curSession) return false;
-  multiMatchEndedSessionId = curSession;
-
-  // アクティブ全スロットを収集（生存優先 → スコア降順 → 撃破数降順 → スロット若番順）
-  const entries = [];
-  for (let s = 0; s < MAX_PLAYERS; s++) {
-    const p = players[s];
-    if (!p || !p.active) continue;
-    entries.push({
-      slot: s,
-      score: Math.max(0, Math.floor(safeFinite(p.score, 0))),
-      kills: Math.max(0, Math.floor(safeFinite(p.kills, 0))),
-      alive: Boolean(p.alive && !p.isDead)
-    });
-  }
-
-  entries.sort((a, b) => {
-    if (a.alive !== b.alive) return a.alive ? -1 : 1;
-    if (b.score !== a.score) return b.score - a.score;
-    if (b.kills !== a.kills) return b.kills - a.kills;
-    return a.slot - b.slot;
-  });
-
-  const rankTuples = [];
-  const decodedRanks = [];
-  for (let i = 0; i < entries.length; i++) {
-    const e = entries[i];
-    const rankNum = i + 1;
-    const tuple = packRankTuple(rankNum, e.slot, e.score, e.kills, e.alive);
-    rankTuples.push(tuple);
-    const decoded = unpackRankTuple(tuple);
-    if (decoded) decodedRanks.push(decoded);
-  }
-
-  if (NetworkManager.isMultiplayerActive) {
-    NetworkManager.sendMatchEnd(rankTuples, reason);
-  }
-
-  if (entityCallbacks.onMultiMatchDecided) {
-    entityCallbacks.onMultiMatchDecided(decodedRanks, reason);
-  } else if (NetworkManager.callbacks && typeof NetworkManager.callbacks.onMatchEnd === 'function') {
-    NetworkManager.callbacks.onMatchEnd(decodedRanks, reason);
-  }
-
-  return true;
-}
-
-/**
- * マルチモード・ホスト権威のサバイバル決着チェック（生存プレイヤーが1名以下で即決着）
- * player_ctrl.js / net_handlers.js からも main.js 経由で呼び出し可能
- * @returns {boolean} 決着した場合 true
- */
-export function checkMultiMatchEnd() {
-  if (gameState.mode !== 'multi' || !NetworkManager.isHost) return false;
-  if (gameState.phase !== 'playing') return false;
-
-  let activeCount = 0;
-  let aliveCount = 0;
-  for (let s = 0; s < MAX_PLAYERS; s++) {
-    const p = players[s];
-    if (!p || !p.active) continue;
-    activeCount += 1;
-    if (p.alive && !p.isDead) {
-      aliveCount += 1;
-    }
-  }
-
-  if (activeCount >= 2 && aliveCount <= 1) {
-    return finalizeMultiMatch('survival');
-  }
-  return false;
-}
-
-/* ============================================================================
- * 1.6 マルチ専用 サドンデス・プレッシャーブロック進行（残り45秒〜0秒・決定論的同期）
- * ========================================================================== */
-
-/**
- * 指定セルへプレッシャーブロックを落下・ハードウォール化し、セル上の全対象（レンガ/爆弾/アイテム/敵/自機/CPU）を圧壊処理する
- * @param {number} col
- * @param {number} row
- * @param {boolean} immediate Late Join 等の追いつき設置時は true（落下アニメ・着地音省略）
- * @param {boolean} isMultiGuest
- */
-function applyPressureBlockDrop(col, row, immediate, isMultiGuest) {
-  const cols = stageRuntime.cols || 11;
-  const rows = stageRuntime.rows || 19;
-  const idx = gridIndex(col, row, cols);
-  const wx = gridToWorldX(col, cols);
-  const wz = gridToWorldZ(row, rows);
-
-  // 1) 既存ソフトレンガを除去し、ハードウォールへ確定変換
-  if (stageRuntime.grid[idx] === CELL_TYPE.SOFT_BRICK) {
-    stageRuntime.softBrickCount = Math.max(0, stageRuntime.softBrickCount - 1);
-    destroySoftBrickVisual(col, row);
-  }
-  stageRuntime.grid[idx] = CELL_TYPE.HARD_WALL;
-
-  // 2) 3D 落下ハードブロック配置＆着地フィードバック
-  spawnPressureBlockVisual(col, row, immediate);
-  if (!immediate) {
-    sound.playBrickBreak(`pblock_${col}_${row}`);
-    gameState.shakeTimer = Math.max(gameState.shakeTimer, 0.08);
-  }
-
-  // 3) 対象セル上の生存爆弾を圧壊消去
-  for (let i = entities.bombs.length - 1; i >= 0; i--) {
-    const b = entities.bombs[i];
-    if (!b || !b.alive) continue;
-    if (b.col === col && b.row === row) {
-      b.alive = false;
-      if (b.mesh) {
-        releaseBombMesh(b.mesh);
-        b.mesh = null;
-      }
-      swapRemoveAt(entities.bombs, i);
-    }
-  }
-
-  // 4) 対象セル上の未回収アイテムを圧壊消去
-  for (let i = 0; i < entities.items.length; i++) {
-    const it = entities.items[i];
-    if (!it || it.collected || it.destroyed) continue;
-    if (it.col === col && it.row === row) {
-      it.destroyed = true;
-      if (it.mesh) {
-        removeEntityMesh(it.mesh);
-        it.mesh = null;
-      }
-    }
-  }
-
-  // 5) 対象セル上の生存敵を圧死消去（ホスト権威のみ）
-  if (!isMultiGuest) {
-    for (let e = entities.enemies.length - 1; e >= 0; e--) {
-      const en = entities.enemies[e];
-      if (!en || !en.alive) continue;
-      if (
-        (en.col === col && en.row === row) ||
-        circleIntersectsSquareXZ(en.x, en.z, ENEMY_HIT_RADIUS * 0.75, wx, wz, 0.44)
-      ) {
-        en.alive = false;
-        if (en.mesh) {
-          startEnemyDeathAnimation(en.mesh);
-          en.mesh = null;
-        }
-        swapRemoveAt(entities.enemies, e);
-      }
-    }
-  }
-
-  // 6) ローカル自機との圧死判定（対人自己判定主義・reason='enemy' で耐火所持中でも確実に圧死）
-  const lp = getLocalPlayer();
-  if (lp && lp.alive && !lp.isDead) {
-    if (
-      (lp.col === col && lp.row === row) ||
-      circleIntersectsSquareXZ(lp.x, lp.z, PLAYER_RADIUS * 0.72, wx, wz, 0.44)
-    ) {
-      hurtPlayerSlot(lp.slot, 'enemy', -1);
-      if (gameState.phase !== 'playing') return;
-    }
-  }
-
-  // 7) マルチ・ホスト権威：ホスト管理下の空き枠CPUボットの圧死判定
-  if (NetworkManager.isHost) {
-    for (let s = 0; s < MAX_PLAYERS; s++) {
-      const cpu = players[s];
-      if (!cpu || !cpu.active || !cpu.isAI || !cpu.alive || cpu.isDead) continue;
-      if (
-        (cpu.col === col && cpu.row === row) ||
-        circleIntersectsSquareXZ(cpu.x, cpu.z, PLAYER_RADIUS * 0.72, wx, wz, 0.44)
-      ) {
-        hurtPlayerSlot(s, 'enemy', -1);
-        if (gameState.phase !== 'playing') return;
-      }
-    }
-  }
-}
-
-/**
- * マルチモード残り 45 秒以下のサドンデス・プレッシャーブロックを決定論的に進行させる
- * ※ホスト・ゲスト双方が timeRemainingSec 基準で同一計算するため、追加通信量 0 バイトで完全同期＆Late Join 自動追いつき対応
- * @param {boolean} isMulti
- * @param {boolean} isMultiGuest
- */
-function updateMultiSuddenDeath(isMulti, isMultiGuest) {
-  if (!isMulti || gameState.phase !== 'playing') return;
-
-  const curSession = Math.floor(safeFinite(gameState.sessionId, 0));
-  if (pressureState.sessionId !== curSession) {
-    pressureState.sessionId = curSession;
-    pressureState.spiralCells = buildPressureSpiralCells(
-      stageRuntime.cols || 11,
-      stageRuntime.rows || 19
-    );
-    pressureState.droppedCount = 0;
-    pressureState.warnedIdx = -1;
-  }
-
-  const remainSec = Math.max(0, safeFinite(gameState.timeRemainingSec, 180));
-  if (remainSec > SUDDEN_DEATH_START_SEC) return;
-
-  const cells = pressureState.spiralCells;
-  if (!cells || cells.length === 0) return;
-
-  const elapsedSD = SUDDEN_DEATH_START_SEC - remainSec;
-  const expectedDrops = clamp(
-    Math.floor(elapsedSD / PRESSURE_DROP_INTERVAL_SEC),
-    0,
-    cells.length
-  );
-
-  // 1) 落下時刻到達分を決定論的に順次実行（Late Join 等で2個以上遅れている場合は即時設置で追いつき）
-  while (pressureState.droppedCount < expectedDrops) {
-    const idx = pressureState.droppedCount;
-    pressureState.droppedCount += 1;
-    const cell = cells[idx];
-    if (!cell) continue;
-    const isCatchUp = (expectedDrops - pressureState.droppedCount) >= 2;
-    applyPressureBlockDrop(cell.col, cell.row, isCatchUp, isMultiGuest);
-    if (gameState.phase !== 'playing') return;
-  }
-
-  // 2) 次に落下予定の1セルへ 0.65 秒前から床面赤警告枠を表示
-  const nextIdx = pressureState.droppedCount;
-  if (nextIdx < cells.length) {
-    const nextDropElapsed = (nextIdx + 1) * PRESSURE_DROP_INTERVAL_SEC;
-    if (elapsedSD >= (nextDropElapsed - PRESSURE_WARN_LEAD_SEC) && pressureState.warnedIdx < nextIdx) {
-      pressureState.warnedIdx = nextIdx;
-      const nextCell = cells[nextIdx];
-      if (nextCell) {
-        showPressureWarningVisual(nextCell.col, nextCell.row);
-      }
-    }
-  }
-}
-
-/* ============================================================================
- * 2. 制限時間・200秒ポンタン襲来・ボーナス面30秒進行・出口扉開錠・マルチ180秒管理
+ * 2. ソロ制限時間・200秒ポンタン襲来・ボーナス面30秒進行・出口扉自動開錠
  * ========================================================================== */
 
 /**
@@ -503,50 +225,13 @@ function triggerTimeoutPontanWave() {
 }
 
 /**
- * ステージ制限時間・ボーナス面無限湧き・出口扉の自動開錠・マルチ180秒決着を更新
+ * ソロステージの制限時間・ボーナス面無限湧き・出口扉の自動開錠を更新
  * @param {number} dt 秒（固定サブステップ）
  * @param {boolean} inReadyGrace 開始直後 0.65s 初手猶予中か
- * @param {boolean} isMulti
- * @param {boolean} isMultiGuest
  */
-function updateStageTimeAndDoor(dt, inReadyGrace, isMulti, isMultiGuest) {
+function updateStageTimeAndDoor(dt, inReadyGrace) {
   gameState.elapsedStageSec += dt;
 
-  // --------------------------------------------------------------------------
-  // 0) Stage B マルチプレイモード（11x19・180秒・サバイバル＆タイムアップ決着）
-  // --------------------------------------------------------------------------
-  if (isMulti) {
-    if (isMultiGuest) {
-      // ゲスト端末の残り時間はホストの 10Hz tl 平滑同期へ委ねる
-      return;
-    }
-
-    if (!inReadyGrace) {
-      if (checkMultiMatchEnd()) return;
-
-      if (gameState.timeRemainingSec > 0) {
-        const prevSec = Math.ceil(gameState.timeRemainingSec);
-        gameState.timeRemainingSec = Math.max(0, gameState.timeRemainingSec - dt);
-        const curSec = Math.ceil(gameState.timeRemainingSec);
-
-        if (curSec !== prevSec) {
-          gameState.hudDirty = true;
-          if (curSec > 0 && curSec <= 10) {
-            sound.playTimeWarn();
-          }
-        }
-
-        if (gameState.timeRemainingSec <= 0) {
-          finalizeMultiMatch('timeup');
-        }
-      }
-    }
-    return;
-  }
-
-  // --------------------------------------------------------------------------
-  // 以下、Stage A ソロプレイモード（v2.0 完全無傷維持）
-  // --------------------------------------------------------------------------
   if (stageRuntime.door.blastCooldown > 0) {
     stageRuntime.door.blastCooldown = Math.max(0, stageRuntime.door.blastCooldown - dt);
   }
@@ -723,20 +408,9 @@ function detonateBomb(bomb, isMulti) {
   spawnParticles(bomb.x, 0.45, bomb.z, 0xfbbf24, 14, 5.8);
   spawnParticles(bomb.x, 0.45, bomb.z, 0xf97316, 10, 5.2);
 
-  // ソロ通常面限定シークレット（RETRO PAD）：爆弾炸裂回数＆ドミノ誘爆回数の集計
-  const sec = stageRuntime.secret;
-  const trackSoloSecret = !isMulti && !gameState.isBonusStage && sec && sec.type && !sec.claimed && !sec.spawned && !sec.collected;
-  if (trackSoloSecret) {
-    sec.totalDetonateCount += 1;
-    if (chainDepth >= 1) {
-      sec.chainDetonateCount += 1;
-    }
-    if (
-      sec.type === SECRET_TYPES.RETRO_PAD &&
-      (sec.chainDetonateCount >= 6 || sec.totalDetonateCount >= 18)
-    ) {
-      trySpawnStageSecret(SECRET_TYPES.RETRO_PAD);
-    }
+  // ソロ通常面限定シークレット（RETRO PAD）：爆弾炸裂回数＆ドミノ誘爆回数の集計（secret_bonus.js 委譲）
+  if (!isMulti) {
+    recordSecretBombDetonation(chainDepth);
   }
 
   // 4方向十字爆風レイキャスト（ゼロアロケーション）
@@ -778,18 +452,9 @@ function detonateBomb(bomb, isMulti) {
         destroySoftBrickVisual(c, r);
         sound.playBrickBreak(`brick_${c}_${r}`);
 
-        // ソロ通常面限定シークレット（DEV STAR 無破壊判定＆MASTER CROWN 全破壊トリガー）
-        if (!isMulti && !gameState.isBonusStage && sec) {
-          sec.bricksBrokenCount += 1;
-          if (
-            sec.type === SECRET_TYPES.MASTER_CROWN &&
-            !sec.claimed &&
-            !sec.spawned &&
-            !sec.collected &&
-            stageRuntime.softBrickCount === 0
-          ) {
-            trySpawnStageSecret(SECRET_TYPES.MASTER_CROWN);
-          }
+        // ソロ通常面限定シークレット（DEV STAR 無破壊判定＆MASTER CROWN 全破壊トリガー：secret_bonus.js 委譲）
+        if (!isMulti) {
+          recordSecretBrickBroken();
         }
 
         // 隠しアイテムが埋まっていれば露出（同連鎖0.05s誘爆から守る保護タイマー付与）
@@ -1096,22 +761,9 @@ function updateBlasts(dt, isMulti, isMultiGuest) {
             sound.playEnemyKill(res.killIndex);
           }
 
-          // ソロ通常面限定シークレット（DEV STAR）：ソフトレンガ無破壊のまま敵3体撃破で出現
-          const sec = stageRuntime.secret;
-          if (
-            !isMulti &&
-            !gameState.isBonusStage &&
-            sec &&
-            sec.type === SECRET_TYPES.DEV_STAR &&
-            !sec.claimed &&
-            !sec.spawned &&
-            !sec.collected &&
-            sec.bricksBrokenCount === 0
-          ) {
-            sec.killsWithoutBrickBreak += 1;
-            if (sec.killsWithoutBrickBreak >= 3) {
-              trySpawnStageSecret(SECRET_TYPES.DEV_STAR);
-            }
+          // ソロ通常面限定シークレット（DEV STAR）：ソフトレンガ無破壊のまま敵3体撃破で出現（secret_bonus.js 委譲）
+          if (!isMulti) {
+            recordSecretEnemyKilled();
           }
         }
       }
@@ -1559,13 +1211,12 @@ export function updateAllEntities(dt) {
     stageRuntime.readyGraceTimer = Math.max(0, stageRuntime.readyGraceTimer - safeDt);
   }
 
-  updateStageTimeAndDoor(safeDt, inReadyGrace, isMulti, isMultiGuest);
-  if (gameState.phase !== 'playing') return;
-
-  if (isMulti && !inReadyGrace) {
-    updateMultiSuddenDeath(isMulti, isMultiGuest);
-    if (gameState.phase !== 'playing') return;
+  if (isMulti) {
+    updateMultiMatchTick(safeDt, inReadyGrace, isMultiGuest);
+  } else {
+    updateStageTimeAndDoor(safeDt, inReadyGrace);
   }
+  if (gameState.phase !== 'playing') return;
 
   updateBombs(safeDt, isMulti, isMultiGuest);
   if (gameState.phase !== 'playing') return;

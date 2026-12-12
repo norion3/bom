@@ -1,22 +1,24 @@
 /**
  * player_ctrl.js
- * @version v2.4 (Actual-Velocity Facing Alignment to Eliminate Diagonal Wall-Slide Crab-Walk - Phase G6)
+ * @version v2.5 (Delegation to secret_bonus.js & CPU Bot Extraction Preparation for multi_match.js - Refactor Phase RF10)
  * @changes
- *   - updatePlayer() 内のローカル自機向き更新を刷新し、移動中（actualSpeed > 0.35）は生入力ではなく実移動方向 Math.atan2(lp.vx, lp.vz) へ lp.rotY および lp.facingDir を追従させ、斜め先行入力による壁沿い滑走時のカニ歩きを完全解消（壁へ押し付けて静止しているときのみ入力方向へ追従）
- *   - 上記向き整合以外の縦横2音足音・0.46sゲームオーバー遅延・ソロシークレットボーナス追跡＆取得・爆弾/リモコン予測同期・CPUボット・敗者アイテムドロップ・被弾/クリア遷移は v2.3 のまま 100% 維持
+ *   - ソロ通常面限定シークレットボーナス関連ロジック（trySpawnStageSecret / updatePlayerSecretConditions / checkSecretBonusPickup）を Phase RF9 で一元集約した ./secret_bonus.js?v=1（updatePlayerSecretProgress）へ委譲
+ *   - Phase RF11（multi_match.js）へ分離するマルチ専用空き枠CPUボット制御（_cpuDirCandidates / _cpuCheckOpts / isCellInDangerZone / updateMultiCpuBots）および不要となった import 参照を除去してスリム化
+ *   - multi_match.js の空き枠CPUボットから共用する内部ヘルパー2関数（placeBombForActor / checkActorItemPickups）を export 化
+ *   - 上記構造リファクタリング以外のローカル自機移動・実速度向き追従（カニ歩き解消）・縦横2音足音・爆弾設置/リモコンFIFO・350ms予測同期・アイテム8種・対人自己判定被弾/0.46sゲームオーバー遅延・敗者アイテムドロップ・扉クリア/ボーナス面/50面ED遷移は v2.4 のまま 100% 維持
  *
  * @history
+ *   - v2.4 (Phase G6): updatePlayer() 内の移動中（actualSpeed > 0.35）の向き更新を実移動方向 Math.atan2(lp.vx, lp.vz) へ追従させ、斜め先行入力による壁沿い滑走時のカニ歩きを完全解消
  *   - v2.3 (Phase F7): 移動方向連動の縦横2音足音 sound.playStep(isVertical)・ゲームオーバー開始遅延 0.26 → 0.46 調整・ソロ通常面限定シークレットボーナス出現ヘルパー trySpawnStageSecret() ＆行動条件追跡（B MARK / GODDESS / FIZZ CAN）＆取得処理を統合
  *   - v2.2 (Phase C7): マルチプレイでホスト自機（hurtPlayer）またはホスト管理CPU（hurtPlayerSlot）が撃破された際、world.js の dropDefeatedPlayerItems() で永続強化アイテム（最大3個）を盤面ドロップするよう統合
  *   - v2.1 (Phase 29): Stage B マルチプレイのスロット不変制御（getLocalPlayer）・ホスト管理CPUボット（updateMultiCpuBots）・350ms予測爆弾/リモコン同期・対人自己判定主義被弾申告（hurtPlayer / hurtPlayerSlot）を実装
  *   - v2.0 (Phase 11): 縦型スクロールボンバーマン専用の X-Z グリッド移動（0.40u 自動コーナースライド・0.83u 爆弾脱出）、爆弾設置/リモコンFIFO、初代8アイテム、GOD MODE、扉クリア・ボーナス面・50面ED・ゲームオーバー遷移を実装
  *
- * Tier 3 業務モジュール：プレイヤー移動・爆弾設置/リモコン起爆・アイテム/シークレット取得・CPUボット・被弾/勝敗確定遷移
+ * Tier 3 業務モジュール：ローカルプレイヤー移動・爆弾設置/リモコン起爆・アイテム取得・被弾/勝敗確定遷移
  */
 
 import {
   MAX_PLAYERS,
-  DIRS_4,
   PLAYER_RADIUS,
   PLAYER_BASE_SPEED,
   PLAYER_SPEED_UP_VALUE,
@@ -32,8 +34,6 @@ import {
   CELL_TYPE,
   ITEM_TYPES,
   ITEM_META,
-  SECRET_TYPES,
-  SECRET_META,
   TOTAL_STAGES,
   SCORE_VALUES,
   AFTERGLOW_MISS_MS,
@@ -50,8 +50,7 @@ import {
   gridToWorldZ,
   worldToGridCol,
   worldToGridRow,
-  gridIndex,
-  isHardWallCell
+  gridIndex
 } from './stages.js?v=1';
 
 import {
@@ -65,7 +64,6 @@ import {
   isDebugGodModeActive,
   reportFinalScoreOnce,
   resetInputFields,
-  markCurrentStageSecretClaimed,
   addScore,
   enqueueFloatText,
   resetPlayerTemporaryPowers,
@@ -77,8 +75,6 @@ import {
   world3D,
   acquireBombMesh,
   dropDefeatedPlayerItems,
-  spawnSecretBonusVisual,
-  removeSecretBonusVisual,
   removeEntityMesh,
   spawnParticles
 } from './world.js?v=1';
@@ -87,7 +83,6 @@ import {
   moveGridActor,
   updateBombPassThroughMasks,
   findBombAtCell,
-  isCellBlockedForActor,
   expLerpAngle
 } from './physics.js?v=1';
 
@@ -100,6 +95,10 @@ import {
   initEndingPresentation,
   initMissPresentation
 } from './presentation.js?v=1';
+
+import {
+  updatePlayerSecretProgress
+} from './secret_bonus.js?v=1';
 
 import { NetworkManager } from './network.js?v=1';
 import { NetBroadcaster } from './net_broadcaster.js?v=1';
@@ -129,15 +128,6 @@ const _moveOpts = {
   wallPass: false,
   bombPass: false,
   cornerAssist: true
-};
-
-/** CPU ボット方向候補バッファ（ゼロアロケーション） */
-const _cpuDirCandidates = [0, 0, 0, 0];
-const _cpuCheckOpts = {
-  slot: 0,
-  wallPass: false,
-  bombPass: false,
-  ignoreBombs: false
 };
 
 /** ステージ開始・即リトライ・デバッグワープ検知用ガード（gameState.sessionId 一本化） */
@@ -200,12 +190,12 @@ export function countActiveBombsForSlot(ownerSlot) {
 }
 
 /**
- * 指定アクター（ローカル自機またはホスト管理CPUボット）の現在セルへ爆弾を1個設置する内部共通処理
+ * 指定アクター（ローカル自機またはホスト管理CPUボット）の現在セルへ爆弾を1個設置する共通処理
  * @param {typeof player} actor
  * @param {boolean} isLocalActor
  * @returns {boolean}
  */
-function placeBombForActor(actor, isLocalActor) {
+export function placeBombForActor(actor, isLocalActor) {
   if (gameState.phase !== 'playing' || !actor || !actor.alive || actor.isDead) return false;
   if (actor.bombCooldown > 0) return false;
 
@@ -363,7 +353,7 @@ export function tryRemoteDetonateOldestBomb() {
  * @param {typeof player} actor
  * @param {boolean} isLocalActor
  */
-function checkActorItemPickups(actor, isLocalActor) {
+export function checkActorItemPickups(actor, isLocalActor) {
   if (gameState.phase !== 'playing' || !actor || !actor.alive || actor.isDead) return;
   const items = entities.items;
   if (items.length === 0) return;
@@ -460,187 +450,6 @@ function checkActorItemPickups(actor, isLocalActor) {
 
     gameState.hudDirty = true;
   }
-}
-
-/* ============================================================================
- * 3.5 初代オマージュ：ソロ通常面限定シークレットボーナス出現・条件追跡・取得処理
- * ========================================================================== */
-
-/**
- * ソロ通常面で条件達成したシークレットボーナスを、自機から距離2〜8マス（画面可視帯優先）の安全な空きマスへ出現させる
- * ※entity.js（RETRO PAD / DEV STAR / MASTER CROWN）からも循環参照ゼロで共用する単一出現窓口
- * @param {string|null} [expectedType=null] 指定時は stageRuntime.secret.type と一致する場合のみ出現
- * @returns {boolean} 出現に成功した場合 true
- */
-export function trySpawnStageSecret(expectedType = null) {
-  if (gameState.phase !== 'playing' || gameState.mode !== 'solo' || gameState.isBonusStage) return false;
-
-  const sec = stageRuntime.secret;
-  if (!sec || !sec.type || sec.claimed || sec.spawned || sec.collected) return false;
-  if (expectedType && sec.type !== expectedType) return false;
-
-  const meta = SECRET_META[sec.type];
-  if (!meta) return false;
-
-  const cols = stageRuntime.cols || 11;
-  const rows = stageRuntime.rows || 35;
-  const pCol = clamp(Math.floor(safeFinite(player.col, 1)), 1, cols - 2);
-  const pRow = clamp(Math.floor(safeFinite(player.row, rows - 2)), 1, rows - 2);
-  const door = stageRuntime.door;
-
-  // 既存アイテム・生存爆弾・扉セルとの重複を回避
-  const blockedCells = new Set();
-  if (door && door.exists) {
-    blockedCells.add(gridIndex(door.col, door.row, cols));
-  }
-  for (let i = 0; i < entities.items.length; i++) {
-    const it = entities.items[i];
-    if (it && !it.collected && !it.destroyed) {
-      blockedCells.add(gridIndex(it.col, it.row, cols));
-    }
-  }
-  for (let i = 0; i < entities.bombs.length; i++) {
-    const b = entities.bombs[i];
-    if (b && b.alive) {
-      blockedCells.add(gridIndex(b.col, b.row, cols));
-    }
-  }
-
-  const nearCells = [];
-  const fallbackCells = [];
-
-  for (let r = 1; r < rows - 1; r++) {
-    for (let c = 1; c < cols - 1; c++) {
-      if (isHardWallCell(c, r, cols, rows)) continue;
-      const idx = gridIndex(c, r, cols);
-      if (stageRuntime.grid[idx] !== CELL_TYPE.EMPTY) continue;
-      if (blockedCells.has(idx)) continue;
-
-      const dist = Math.abs(c - pCol) + Math.abs(r - pRow);
-      if (dist >= 2 && dist <= 8) {
-        nearCells.push({ col: c, row: r });
-      } else if (dist >= 1) {
-        fallbackCells.push({ col: c, row: r });
-      }
-    }
-  }
-
-  const pool = nearCells.length > 0 ? nearCells : fallbackCells;
-  const picked = pool.length > 0
-    ? pool[Math.floor(Math.random() * pool.length)]
-    : { col: pCol, row: pRow };
-
-  const mesh = spawnSecretBonusVisual(sec.type, picked.col, picked.row);
-  if (!mesh) return false;
-
-  sound.playSecretSpawn();
-  enqueueFloatText(sec.x, 1.35, sec.z, 'SECRET!', 'yellow');
-  return true;
-}
-
-/**
- * ソロ通常面におけるプレイヤー行動系シークレット条件（B MARK / GODDESS / FIZZ CAN）を追跡する
- * @param {typeof player} lp
- * @param {number} dt 秒
- * @param {number} actualSpeed 現在移動速さ
- */
-function updatePlayerSecretConditions(lp, dt, actualSpeed) {
-  if (gameState.phase !== 'playing' || gameState.mode !== 'solo' || gameState.isBonusStage) return;
-
-  const sec = stageRuntime.secret;
-  if (!sec || !sec.type || sec.claimed || sec.spawned || sec.collected) return;
-
-  let hasAliveEnemy = false;
-  for (let i = 0; i < entities.enemies.length; i++) {
-    if (entities.enemies[i] && entities.enemies[i].alive) {
-      hasAliveEnemy = true;
-      break;
-    }
-  }
-
-  // 1) B MARK（6, 12, 18...面）：敵が1体以上残っている状態で露出済みの扉の上を通過する
-  if (sec.type === SECRET_TYPES.B_MARK) {
-    const door = stageRuntime.door;
-    if (hasAliveEnemy && door.exists && door.revealed && lp.col === door.col && lp.row === door.row) {
-      trySpawnStageSecret(SECRET_TYPES.B_MARK);
-    }
-    return;
-  }
-
-  // 2) GODDESS（1, 7, 13...面）：敵を全滅させた後、盤面四隅の角マス（4箇所）のうち3箇所を踏む
-  if (sec.type === SECRET_TYPES.GODDESS) {
-    if (hasAliveEnemy) return;
-    const cols = stageRuntime.cols || 11;
-    const rows = stageRuntime.rows || 35;
-    const maxC = cols - 2;
-    const maxR = rows - 2;
-
-    if (lp.col === 1 && lp.row === 1) sec.cornersMask |= 1;
-    else if (lp.col === maxC && lp.row === 1) sec.cornersMask |= 2;
-    else if (lp.col === 1 && lp.row === maxR) sec.cornersMask |= 4;
-    else if (lp.col === maxC && lp.row === maxR) sec.cornersMask |= 8;
-
-    const m = sec.cornersMask;
-    const visitedCount = (m & 1) + ((m >> 1) & 1) + ((m >> 2) & 1) + ((m >> 3) & 1);
-    if (visitedCount >= 3) {
-      trySpawnStageSecret(SECRET_TYPES.GODDESS);
-    }
-    return;
-  }
-
-  // 3) FIZZ CAN（4, 10, 16...面）：敵を残したまま扉を通過し、その後3秒間止まらずに走り続ける
-  if (sec.type === SECRET_TYPES.FIZZ_CAN) {
-    const door = stageRuntime.door;
-    if (!sec.doorPassedWhileEnemiesAlive) {
-      if (hasAliveEnemy && door.exists && door.revealed && lp.col === door.col && lp.row === door.row) {
-        sec.doorPassedWhileEnemiesAlive = true;
-        sec.runTimerAfterDoor = 0;
-      }
-      return;
-    }
-
-    if (actualSpeed > 0.45) {
-      sec.runTimerAfterDoor += dt;
-      if (sec.runTimerAfterDoor >= 3.0) {
-        trySpawnStageSecret(SECRET_TYPES.FIZZ_CAN);
-      }
-    } else {
-      sec.runTimerAfterDoor = 0;
-    }
-  }
-}
-
-/**
- * 出現済みシークレットボーナスの取得判定・確定登録（無限稼ぎ封鎖）・スコア加算＆豪華演出
- * @param {typeof player} lp
- */
-function checkSecretBonusPickup(lp) {
-  if (gameState.phase !== 'playing' || gameState.mode !== 'solo' || gameState.isBonusStage) return;
-
-  const sec = stageRuntime.secret;
-  if (!sec || !sec.type || !sec.spawned || sec.collected || sec.claimed) return;
-
-  const dx = lp.x - sec.x;
-  const dz = lp.z - sec.z;
-  const pickupRadiusSq = 0.58 * 0.58;
-  if ((dx * dx + dz * dz) > pickupRadiusSq) return;
-
-  const meta = SECRET_META[sec.type];
-  removeSecretBonusVisual();
-
-  if (!markCurrentStageSecretClaimed()) return;
-
-  const pts = meta ? meta.score : 2000;
-  const label = meta ? `${meta.shortLabel} +${pts}` : `SECRET! +${pts}`;
-
-  sound.playSecretPickup();
-  if (lp.slot === 0) {
-    triggerItemPickupReaction(true);
-  }
-  spawnParticles(sec.x, 0.52, sec.z, meta ? meta.iconHex : 0xfacc15, 18, 5.4);
-  spawnParticles(sec.x, 0.52, sec.z, meta ? meta.accentHex : 0xfef08a, 14, 5.0);
-  addScore(pts, sec.x, 1.18, sec.z, label, 'yellow', lp.slot);
-  gameState.hudDirty = true;
 }
 
 /* ============================================================================
@@ -923,195 +732,12 @@ function checkExitDoorGoal() {
 }
 
 /* ============================================================================
- * 6. ホスト権威 空き枠CPUボット簡易自律制御（安全移動・爆風回避・爆弾設置）
+ * 6. ローカルプレイヤー固定物理ステップ更新（updatePlayer）
  * ========================================================================== */
 
 /**
- * 指定セルが現在の爆弾ラインまたは継続中爆風の危険圏にあるか簡易判定
- * @param {number} col
- * @param {number} row
- * @returns {boolean}
- */
-function isCellInDangerZone(col, row) {
-  const blasts = entities.blasts;
-  for (let i = 0; i < blasts.length; i++) {
-    const bl = blasts[i];
-    if (bl && bl.alive && bl.col === col && bl.row === row) {
-      return true;
-    }
-  }
-
-  const bombs = entities.bombs;
-  for (let i = 0; i < bombs.length; i++) {
-    const b = bombs[i];
-    if (!b || !b.alive) continue;
-    const range = clamp(b.fireRange, FIRE_MIN, FIRE_MAX);
-    if (b.col === col && Math.abs(b.row - row) <= range) return true;
-    if (b.row === row && Math.abs(b.col - col) <= range) return true;
-  }
-  return false;
-}
-
-/**
- * ホスト管理下の空き枠 CPU ボット（p.isAI === true）を安全移動＆爆弾設置で駆動する
- * @param {number} dt 秒（固定サブステップ）
- */
-function updateMultiCpuBots(dt) {
-  if (gameState.mode !== 'multi' || !NetworkManager.isHost) return;
-  if (gameState.phase !== 'playing') return;
-
-  const cols = stageRuntime.cols || 11;
-  const rows = stageRuntime.rows || 19;
-
-  for (let s = 0; s < MAX_PLAYERS; s++) {
-    const cpu = players[s];
-    if (!cpu || !cpu.active || !cpu.isAI || !cpu.alive || cpu.isDead) continue;
-
-    if (cpu.invulnTimer > 0) cpu.invulnTimer = Math.max(0, cpu.invulnTimer - dt);
-    if (cpu.bombCooldown > 0) cpu.bombCooldown = Math.max(0, cpu.bombCooldown - dt);
-    if (cpu.perfectTimer > 0) cpu.perfectTimer = Math.max(0, cpu.perfectTimer - dt);
-
-    cpu.aiDecisionTimer = Math.max(0, safeFinite(cpu.aiDecisionTimer, 0) - dt);
-    cpu.aiBombCooldown = Math.max(0, safeFinite(cpu.aiBombCooldown, 0) - dt);
-
-    const curCol = worldToGridCol(cpu.x, cols);
-    const curRow = worldToGridRow(cpu.z, rows);
-    cpu.col = curCol;
-    cpu.row = curRow;
-
-    _cpuCheckOpts.slot = cpu.slot;
-    _cpuCheckOpts.wallPass = Boolean(cpu.hasWallPass);
-    _cpuCheckOpts.bombPass = Boolean(cpu.hasBombPass);
-    _cpuCheckOpts.ignoreBombs = false;
-
-    const inDangerNow = isCellInDangerZone(curCol, curRow);
-    let dirIdx = clamp(Math.floor(safeFinite(cpu.aiDirIdx, s % 4)), 0, 3);
-    const curDir = DIRS_4[dirIdx];
-    const nextBlocked = isCellBlockedForActor(curCol + curDir.dc, curRow + curDir.dr, _cpuCheckOpts);
-
-    // 1) 進路再評価（壁衝突・危険回避・定期判断）
-    if (nextBlocked || inDangerNow || cpu.aiDecisionTimer <= 0) {
-      let safeCount = 0;
-      let passCount = 0;
-
-      for (let d = 0; d < 4; d++) {
-        const nc = curCol + DIRS_4[d].dc;
-        const nr = curRow + DIRS_4[d].dr;
-        if (isCellBlockedForActor(nc, nr, _cpuCheckOpts)) continue;
-        _cpuDirCandidates[passCount++] = d;
-        if (!isCellInDangerZone(nc, nr)) {
-          safeCount++;
-        }
-      }
-
-      if (passCount > 0) {
-        if (safeCount > 0) {
-          // 危険圏外の安全な方向を優先選択
-          let pickIdx = Math.floor(Math.random() * safeCount);
-          for (let i = 0; i < passCount; i++) {
-            const d = _cpuDirCandidates[i];
-            const nc = curCol + DIRS_4[d].dc;
-            const nr = curRow + DIRS_4[d].dr;
-            if (!isCellInDangerZone(nc, nr)) {
-              if (pickIdx === 0) {
-                dirIdx = d;
-                break;
-              }
-              pickIdx--;
-            }
-          }
-        } else {
-          dirIdx = _cpuDirCandidates[Math.floor(Math.random() * passCount)];
-        }
-      }
-
-      cpu.aiDirIdx = dirIdx;
-      cpu.aiDecisionTimer = inDangerNow ? 0.16 : (0.35 + Math.random() * 0.45);
-    }
-
-    // 2) 安全時：隣接レンガまたは敵・他プレイヤーが近く、かつ逃げ道が2方向以上ある場合のみ爆弾設置
-    if (
-      !inDangerNow &&
-      cpu.aiBombCooldown <= 0 &&
-      cpu.bombCooldown <= 0 &&
-      countActiveBombsForSlot(cpu.slot) < cpu.maxBombs
-    ) {
-      let hasTargetNear = false;
-      let escapePaths = 0;
-
-      for (let d = 0; d < 4; d++) {
-        const nc = curCol + DIRS_4[d].dc;
-        const nr = curRow + DIRS_4[d].dr;
-        if (nc <= 0 || nc >= cols - 1 || nr <= 0 || nr >= rows - 1) continue;
-        const cType = stageRuntime.grid[gridIndex(nc, nr, cols)];
-        if (cType === CELL_TYPE.SOFT_BRICK) {
-          hasTargetNear = true;
-        } else if (!isCellBlockedForActor(nc, nr, _cpuCheckOpts)) {
-          escapePaths++;
-        }
-      }
-
-      if (hasTargetNear && escapePaths >= 2 && Math.random() < 0.25) {
-        if (placeBombForActor(cpu, false)) {
-          cpu.aiBombCooldown = 2.4 + Math.random() * 1.4;
-          cpu.aiDecisionTimer = 0; // 直ちに退避方向を選択
-        }
-      } else {
-        cpu.aiBombCooldown = 0.6;
-      }
-    }
-
-    // 3) 共通グリッド移動＋角自動スライド＋爆弾脱出マスク更新
-    const activeDir = DIRS_4[dirIdx] || DIRS_4[0];
-    const speed = (cpu.hasSpeedUp ? PLAYER_SPEED_UP_VALUE : PLAYER_BASE_SPEED) * 0.88;
-    _moveOpts.slot = cpu.slot;
-    _moveOpts.radius = PLAYER_RADIUS;
-    _moveOpts.wallPass = Boolean(cpu.hasWallPass);
-    _moveOpts.bombPass = Boolean(cpu.hasBombPass);
-    _moveOpts.cornerAssist = true;
-
-    const prevX = cpu.x;
-    const prevZ = cpu.z;
-    const res = moveGridActor(cpu, activeDir.dc, activeDir.dr, speed, dt, _moveOpts, workBuffers.moveOut);
-    cpu.x = res.x;
-    cpu.z = res.z;
-    cpu.vx = (cpu.x - prevX) / dt;
-    cpu.vz = (cpu.z - prevZ) / dt;
-    cpu.col = worldToGridCol(cpu.x, cols);
-    cpu.row = worldToGridRow(cpu.z, rows);
-    cpu.rotY = expLerpAngle(safeFinite(cpu.rotY, Math.PI), activeDir.rotY, 16, dt);
-    cpu.morphState = inDangerNow ? 'surprised' : 'neutral';
-
-    updateBombPassThroughMasks(cpu);
-    checkActorItemPickups(cpu, false);
-
-    // 4) 3D 位置・アニメーション更新
-    const pg = world3D.playerGroups[s];
-    if (pg) {
-      pg.visible = cpu.invulnTimer > 0 ? (Math.floor(cpu.invulnTimer * 18) % 2 === 0) : true;
-      pg.position.set(cpu.x, 0, cpu.z);
-      pg.rotation.set(0, cpu.rotY, 0);
-    }
-
-    const anim = world3D.playerAnims[s];
-    if (anim) {
-      const actualSpeed = Math.hypot(cpu.vx, cpu.vz);
-      anim.play(actualSpeed > 0.25 ? (cpu.hasSpeedUp ? 'Running' : 'Walking') : 'Idle', {
-        timeScale: actualSpeed > 0.25 ? 1.25 : 1.0,
-        fade: 0.10
-      });
-      anim.setMorph(inDangerNow ? 'Surprised' : 'neutral', inDangerNow ? 0.85 : 0);
-    }
-  }
-}
-
-/* ============================================================================
- * 7. プレイヤー固定物理ステップ更新（updatePlayer）
- * ========================================================================== */
-
-/**
- * ローカル自機（およびマルチ・ホスト時の空き枠CPUボット）の移動・爆弾設置/リモコン起爆・
- * アイテム/シークレット取得・扉クリアを固定サブステップで更新
+ * ローカル自機の移動・爆弾設置/リモコン起爆・アイテム/シークレット取得・扉クリアを固定サブステップで更新
+ * ※マルチ・ホスト時の空き枠CPUボット駆動は multi_match.js（updateMultiCpuBots）へ分離し main.js から直後実行
  * @param {number} dt 秒（固定サブステップ幅）
  */
 export function updatePlayer(dt) {
@@ -1129,155 +755,147 @@ export function updatePlayer(dt) {
 
   const lp = getLocalPlayer();
   const isLocalAlive = Boolean(lp && lp.active && lp.alive && !lp.isDead);
+  if (!isLocalAlive) return;
 
-  if (isLocalAlive) {
-    // 1) 各種プレイヤータイマー減算
-    if (lp.invulnTimer > 0) lp.invulnTimer = Math.max(0, lp.invulnTimer - safeDt);
-    if (lp.bombCooldown > 0) lp.bombCooldown = Math.max(0, lp.bombCooldown - safeDt);
-    if (lp.bombBufferTimer > 0) lp.bombBufferTimer = Math.max(0, lp.bombBufferTimer - safeDt);
-    if (lp.remoteBufferTimer > 0) lp.remoteBufferTimer = Math.max(0, lp.remoteBufferTimer - safeDt);
-    if (lp.placeAnimTimer > 0) lp.placeAnimTimer = Math.max(0, lp.placeAnimTimer - safeDt);
+  // 1) 各種プレイヤータイマー減算
+  if (lp.invulnTimer > 0) lp.invulnTimer = Math.max(0, lp.invulnTimer - safeDt);
+  if (lp.bombCooldown > 0) lp.bombCooldown = Math.max(0, lp.bombCooldown - safeDt);
+  if (lp.bombBufferTimer > 0) lp.bombBufferTimer = Math.max(0, lp.bombBufferTimer - safeDt);
+  if (lp.remoteBufferTimer > 0) lp.remoteBufferTimer = Math.max(0, lp.remoteBufferTimer - safeDt);
+  if (lp.placeAnimTimer > 0) lp.placeAnimTimer = Math.max(0, lp.placeAnimTimer - safeDt);
 
-    if (lp.perfectTimer > 0) {
-      const prevInt = Math.ceil(lp.perfectTimer);
-      lp.perfectTimer = Math.max(0, lp.perfectTimer - safeDt);
-      if (Math.ceil(lp.perfectTimer) !== prevInt || lp.perfectTimer <= 0) {
-        gameState.hudDirty = true;
-      }
+  if (lp.perfectTimer > 0) {
+    const prevInt = Math.ceil(lp.perfectTimer);
+    lp.perfectTimer = Math.max(0, lp.perfectTimer - safeDt);
+    if (Math.ceil(lp.perfectTimer) !== prevInt || lp.perfectTimer <= 0) {
+      gameState.hudDirty = true;
     }
-
-    // 2) Aボタン（爆弾設置）・Bボタン（リモコン起爆）の先行入力取り込み
-    if (inputState.bombPressed) {
-      inputState.bombPressed = false;
-      lp.bombBufferTimer = BOMB_INPUT_BUFFER_SEC;
-    }
-    if (inputState.remotePressed) {
-      inputState.remotePressed = false;
-      lp.remoteBufferTimer = BOMB_INPUT_BUFFER_SEC;
-    }
-
-    // 3) 仮想ジョグ入力（moveX: 右+1 / moveY: 上+1, 下-1）→ X-Z 平面入力（inputZ: 上-1, 下+1）へ変換
-    const mx = clamp(safeFinite(inputState.moveX, 0), -1, 1);
-    const my = clamp(safeFinite(inputState.moveY, 0), -1, 1);
-    const inputZ = -my;
-
-    const moveSpeed = lp.hasSpeedUp ? PLAYER_SPEED_UP_VALUE : PLAYER_BASE_SPEED;
-    _moveOpts.slot = lp.slot;
-    _moveOpts.radius = PLAYER_RADIUS;
-    _moveOpts.wallPass = Boolean(lp.hasWallPass);
-    _moveOpts.bombPass = Boolean(lp.hasBombPass);
-    _moveOpts.cornerAssist = true;
-
-    const prevX = lp.x;
-    const prevZ = lp.z;
-    const res = moveGridActor(lp, mx, inputZ, moveSpeed, safeDt, _moveOpts, workBuffers.moveOut);
-
-    lp.x = res.x;
-    lp.z = res.z;
-    lp.vx = (lp.x - prevX) / safeDt;
-    lp.vz = (lp.z - prevZ) / safeDt;
-
-    const cols = stageRuntime.cols || 11;
-    const rows = stageRuntime.rows || (gameState.mode === 'multi' ? 19 : 35);
-    lp.col = worldToGridCol(lp.x, cols);
-    lp.row = worldToGridRow(lp.z, rows);
-
-    // 爆弾設置直後の脱出判定更新（0.83u 離脱で再侵入ブロック有効化）
-    updateBombPassThroughMasks(lp);
-
-    // 4) 向き（移動中は実移動方向へ追従して壁沿い滑走時のカニ歩き完全解消・静止時のみ入力方向）・縦横2音足音・モーション＆モーフ同期
-    const actualSpeed = Math.hypot(lp.vx, lp.vz);
-    const inputMag = Math.hypot(mx, inputZ);
-    if (actualSpeed > 0.35) {
-      const targetAngle = Math.atan2(lp.vx, lp.vz);
-      lp.rotY = expLerpAngle(lp.rotY, targetAngle, 18, safeDt);
-      if (Math.abs(lp.vx) >= Math.abs(lp.vz)) {
-        lp.facingDir = lp.vx > 0 ? 3 : 2;
-      } else {
-        lp.facingDir = lp.vz < 0 ? 0 : 1;
-      }
-    } else if (inputMag > 0.14) {
-      const targetAngle = Math.atan2(mx, inputZ);
-      lp.rotY = expLerpAngle(lp.rotY, targetAngle, 18, safeDt);
-      if (Math.abs(mx) >= Math.abs(inputZ)) {
-        lp.facingDir = mx > 0 ? 3 : 2;
-      } else {
-        lp.facingDir = inputZ < 0 ? 0 : 1;
-      }
-    }
-
-    if (actualSpeed > 0.45) {
-      stepSoundTimer -= safeDt;
-      if (stepSoundTimer <= 0) {
-        stepSoundTimer = lp.hasSpeedUp ? STEP_SOUND_INTERVAL_SEC * 0.82 : STEP_SOUND_INTERVAL_SEC;
-        const isVertical = Math.abs(lp.vz) > Math.abs(lp.vx);
-        sound.playStep(isVertical);
-      }
-    } else {
-      stepSoundTimer = Math.min(stepSoundTimer, 0.04);
-    }
-
-    if (lp.slot === 0) {
-      updatePlayerLocomotionPresentation(safeDt, actualSpeed);
-    } else {
-      const anim = world3D.playerAnims[lp.slot];
-      if (anim && lp.placeAnimTimer <= 0) {
-        if (actualSpeed > 0.25) {
-          const useRun = Boolean(lp.hasSpeedUp || lp.perfectTimer > 0);
-          anim.play(useRun && anim.hasClip('Running') ? 'Running' : 'Walking', {
-            timeScale: clamp(actualSpeed / 2.4, 0.95, 1.6),
-            fade: 0.08
-          });
-        } else {
-          anim.play('Idle', { timeScale: 1.0, fade: 0.12 });
-        }
-      }
-    }
-
-    // 5) 3D プレイヤーメッシュ位置・無敵点滅同期（スロット不変）
-    const pg = world3D.playerGroups[lp.slot] || world3D.playerGroup;
-    if (pg) {
-      pg.position.set(lp.x, 0, lp.z);
-      pg.rotation.set(0, lp.rotY, 0);
-      if (lp.invulnTimer > 0 && !gameState.isBonusStage && lp.perfectTimer <= 0) {
-        pg.visible = Math.floor(lp.invulnTimer * 18) % 2 === 0;
-      } else {
-        pg.visible = true;
-      }
-    }
-
-    // 6) 先行入力バッファによる爆弾設置＆リモコン起爆実行
-    if (lp.bombBufferTimer > 0 && lp.bombCooldown <= 0) {
-      if (tryPlacePlayerBomb()) {
-        lp.bombBufferTimer = 0;
-      }
-    }
-    if (lp.remoteBufferTimer > 0 && lp.hasRemote) {
-      if (tryRemoteDetonateOldestBomb()) {
-        lp.remoteBufferTimer = 0;
-      }
-    }
-
-    // 7) パワーアップアイテム取得・シークレット条件追跡＆取得・（ソロ時のみ）開錠済み出口扉クリアチェック
-    checkActorItemPickups(lp, true);
-    if (gameState.phase !== 'playing') return;
-
-    updatePlayerSecretConditions(lp, safeDt, actualSpeed);
-    checkSecretBonusPickup(lp);
-    if (gameState.phase !== 'playing') return;
-
-    checkExitDoorGoal();
-    if (gameState.phase !== 'playing') return;
   }
 
-  // 8) Stage B マルチ・ホスト時：空き枠CPUボットを駆動（ホスト観戦中も継続稼働）
-  if (gameState.mode === 'multi' && NetworkManager.isHost) {
-    updateMultiCpuBots(safeDt);
+  // 2) Aボタン（爆弾設置）・Bボタン（リモコン起爆）の先行入力取り込み
+  if (inputState.bombPressed) {
+    inputState.bombPressed = false;
+    lp.bombBufferTimer = BOMB_INPUT_BUFFER_SEC;
   }
+  if (inputState.remotePressed) {
+    inputState.remotePressed = false;
+    lp.remoteBufferTimer = BOMB_INPUT_BUFFER_SEC;
+  }
+
+  // 3) 仮想ジョグ入力（moveX: 右+1 / moveY: 上+1, 下-1）→ X-Z 平面入力（inputZ: 上-1, 下+1）へ変換
+  const mx = clamp(safeFinite(inputState.moveX, 0), -1, 1);
+  const my = clamp(safeFinite(inputState.moveY, 0), -1, 1);
+  const inputZ = -my;
+
+  const moveSpeed = lp.hasSpeedUp ? PLAYER_SPEED_UP_VALUE : PLAYER_BASE_SPEED;
+  _moveOpts.slot = lp.slot;
+  _moveOpts.radius = PLAYER_RADIUS;
+  _moveOpts.wallPass = Boolean(lp.hasWallPass);
+  _moveOpts.bombPass = Boolean(lp.hasBombPass);
+  _moveOpts.cornerAssist = true;
+
+  const prevX = lp.x;
+  const prevZ = lp.z;
+  const res = moveGridActor(lp, mx, inputZ, moveSpeed, safeDt, _moveOpts, workBuffers.moveOut);
+
+  lp.x = res.x;
+  lp.z = res.z;
+  lp.vx = (lp.x - prevX) / safeDt;
+  lp.vz = (lp.z - prevZ) / safeDt;
+
+  const cols = stageRuntime.cols || 11;
+  const rows = stageRuntime.rows || (gameState.mode === 'multi' ? 19 : 35);
+  lp.col = worldToGridCol(lp.x, cols);
+  lp.row = worldToGridRow(lp.z, rows);
+
+  // 爆弾設置直後の脱出判定更新（0.83u 離脱で再侵入ブロック有効化）
+  updateBombPassThroughMasks(lp);
+
+  // 4) 向き（移動中は実移動方向へ追従して壁沿い滑走時のカニ歩き完全解消・静止時のみ入力方向）・縦横2音足音・モーション＆モーフ同期
+  const actualSpeed = Math.hypot(lp.vx, lp.vz);
+  const inputMag = Math.hypot(mx, inputZ);
+  if (actualSpeed > 0.35) {
+    const targetAngle = Math.atan2(lp.vx, lp.vz);
+    lp.rotY = expLerpAngle(lp.rotY, targetAngle, 18, safeDt);
+    if (Math.abs(lp.vx) >= Math.abs(lp.vz)) {
+      lp.facingDir = lp.vx > 0 ? 3 : 2;
+    } else {
+      lp.facingDir = lp.vz < 0 ? 0 : 1;
+    }
+  } else if (inputMag > 0.14) {
+    const targetAngle = Math.atan2(mx, inputZ);
+    lp.rotY = expLerpAngle(lp.rotY, targetAngle, 18, safeDt);
+    if (Math.abs(mx) >= Math.abs(inputZ)) {
+      lp.facingDir = mx > 0 ? 3 : 2;
+    } else {
+      lp.facingDir = inputZ < 0 ? 0 : 1;
+    }
+  }
+
+  if (actualSpeed > 0.45) {
+    stepSoundTimer -= safeDt;
+    if (stepSoundTimer <= 0) {
+      stepSoundTimer = lp.hasSpeedUp ? STEP_SOUND_INTERVAL_SEC * 0.82 : STEP_SOUND_INTERVAL_SEC;
+      const isVertical = Math.abs(lp.vz) > Math.abs(lp.vx);
+      sound.playStep(isVertical);
+    }
+  } else {
+    stepSoundTimer = Math.min(stepSoundTimer, 0.04);
+  }
+
+  if (lp.slot === 0) {
+    updatePlayerLocomotionPresentation(safeDt, actualSpeed);
+  } else {
+    const anim = world3D.playerAnims[lp.slot];
+    if (anim && lp.placeAnimTimer <= 0) {
+      if (actualSpeed > 0.25) {
+        const useRun = Boolean(lp.hasSpeedUp || lp.perfectTimer > 0);
+        anim.play(useRun && anim.hasClip('Running') ? 'Running' : 'Walking', {
+          timeScale: clamp(actualSpeed / 2.4, 0.95, 1.6),
+          fade: 0.08
+        });
+      } else {
+        anim.play('Idle', { timeScale: 1.0, fade: 0.12 });
+      }
+    }
+  }
+
+  // 5) 3D プレイヤーメッシュ位置・無敵点滅同期（スロット不変）
+  const pg = world3D.playerGroups[lp.slot] || world3D.playerGroup;
+  if (pg) {
+    pg.position.set(lp.x, 0, lp.z);
+    pg.rotation.set(0, lp.rotY, 0);
+    if (lp.invulnTimer > 0 && !gameState.isBonusStage && lp.perfectTimer <= 0) {
+      pg.visible = Math.floor(lp.invulnTimer * 18) % 2 === 0;
+    } else {
+      pg.visible = true;
+    }
+  }
+
+  // 6) 先行入力バッファによる爆弾設置＆リモコン起爆実行
+  if (lp.bombBufferTimer > 0 && lp.bombCooldown <= 0) {
+    if (tryPlacePlayerBomb()) {
+      lp.bombBufferTimer = 0;
+    }
+  }
+  if (lp.remoteBufferTimer > 0 && lp.hasRemote) {
+    if (tryRemoteDetonateOldestBomb()) {
+      lp.remoteBufferTimer = 0;
+    }
+  }
+
+  // 7) パワーアップアイテム取得・シークレット条件追跡＆取得・（ソロ時のみ）開錠済み出口扉クリアチェック
+  checkActorItemPickups(lp, true);
+  if (gameState.phase !== 'playing') return;
+
+  updatePlayerSecretProgress(lp, safeDt, actualSpeed);
+  if (gameState.phase !== 'playing') return;
+
+  checkExitDoorGoal();
 }
 
 /* ============================================================================
- * 8. 余韻（Afterglow）専用アニメーション再エクスポート（main.js 互換維持）
+ * 7. 余韻（Afterglow）専用アニメーション再エクスポート（main.js 互換維持）
  * ========================================================================== */
 
 export {

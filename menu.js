@@ -1,14 +1,14 @@
 /**
  * menu.js
- * @version v2.0 (Vertical Bomberman Bottom-Sheet Menu, Zero-Emoji SVG, 4-Color Custom, Chat/Danmaku & Safe Native Routing - Phase 16)
+ * @version v2.1 (Inline Merge of gravity_router.js with Full GravityRouter Export Compatibility - Refactor Phase RF14)
  * @changes
- *   - 旧アプリBの8色カラー＆顔ピッカーを、縦型スクロールボンバーマン専用の4色ロボット着せ替え（ROBOT_COLORS: 白/赤/青/緑）＆メニュー内リスタートボタン（#btn-menu-restart）へ刷新
- *   - タブ見出し・参加者一覧・ステータス表示から絵文字を完全排除し、インラインSVG＋CSSシェイプおよび #players-tab-count の textContent 差分更新へ統一
- *   - CHATタブの定型文8種（.chat-chip）および自由入力15文字（#chat-input-text・truncateEmojiSafe 絵文字安全カット）から Danmaku.push() と sound.playChat() を単一発火し、Stage B マルチ結線用の onChatSend / NetworkManager.queueChat(text) ブリッジおよび iOS キーボード blur 時の window.scrollTo(0, 0) 復帰保護を実装
- *   - 製作者リンク（CREATOR_MAIN_INTERNAL_UID / CREATOR_SUB_INTERNAL_UID）および参加者プロフィール遷移を第2章 2.3 準拠（<div role="button"> ＋ e.stopPropagation() のみ・preventDefault 禁止）へ厳格化し、XSS 防止のため全動的文字列へ escapeHTML() を徹底
- *   - 開閉タイマーの排他管理（_closeTimerId）および状態遷移時の即時強制クローズ forceClose()、展開中ポーズ通知コールバック（onOpenChange）を追加
+ *   - 単独95行ファイルだった gravity_router.js (v2.0) の GRAVITY ネイティブ画面安全起動ルーター（ROUTER_DEBOUNCE_MS / DEEPLINK_IFRAME_ID / IFRAME_CLEANUP_DELAY_MS / GravityRouter）をロジック無改変で menu.js 内部へ結合し、外部参照互換の export const GravityRouter を維持（HTTP リクエスト 1 本削減）
+ *   - 上記 gravity_router.js 結合およびヘッダー来歴以外のボトムシートメニュー（CHAT / CUSTOM / PLAYERS / CREATOR）・ゼロ絵文字SVG・4色ロボット着せ替え・チャット弾幕・参加者一覧・いいね誘導アンカー・ネイティブ遷移バインドの全ロジックは v2.0 のまま 100% 維持
  *
- * Tier 4 UIモジュール：ボトムシートメニュー（CHAT / CUSTOM / PLAYERS / CREATOR）・いいね誘導アンカー管理
+ * @history
+ *   - v2.0 (Phase 16): 縦型スクロールボンバーマン用ボトムシートメニュー（4色ロボット着せ替え・リスタート・ゼロ絵文字SVG・チャット定型8種＆自由入力15文字・参加者一覧・製作者リンク・強制クローズ forceClose・開閉コールバック）を実装
+ *
+ * Tier 4 UIモジュール：ボトムシートメニュー（CHAT / CUSTOM / PLAYERS / CREATOR）・いいね誘導アンカー・GRAVITY ネイティブルーティング管理
  */
 
 import {
@@ -32,9 +32,92 @@ import {
 
 import { sound } from './audio.js?v=1';
 import { Danmaku } from './danmaku.js?v=1';
-import { GravityRouter } from './gravity_router.js?v=1';
 
-export { GravityRouter };
+/* ============================================================================
+ * 0. GRAVITY 内部ネイティブ画面安全起動ルーター（旧 gravity_router.js v2.0 統合）
+ *    ※呼び出し元トリガーは必ず <div role="button"> ＋ e.stopPropagation() のみ（preventDefault 禁止）とする
+ * ========================================================================== */
+
+/** 連続タップによる多重起動を防ぐデバウンス間隔（ms） */
+const ROUTER_DEBOUNCE_MS = 800;
+
+/** シングルトン非表示 iframe の一意 DOM ID */
+const DEEPLINK_IFRAME_ID = 'gravity-deeplink-frame';
+
+/** ネイティブ捕捉後の非表示 iframe 安全破棄遅延（ms） */
+const IFRAME_CLEANUP_DELAY_MS = 1000;
+
+/**
+ * GRAVITY 内部ネイティブ画面安全起動ルーター（404黒画面クラッシュ3大対策準拠）
+ */
+export const GravityRouter = {
+  /** 最終キック時刻（ms） */
+  _lastKickTime: 0,
+
+  /**
+   * 指定された内部 user_id のプロフィール画面をアプリ内ネイティブで開く
+   * @param {string|number} internalUid GRAVITY システム内部の真の user_id（表示用 Gravity ID は不可）
+   * @returns {boolean} 実際にキックを実行した場合 true
+   */
+  openProfile(internalUid) {
+    if (typeof document === 'undefined' || !document.body) return false;
+
+    const now = Date.now();
+    if (now - this._lastKickTime < ROUTER_DEBOUNCE_MS) return false;
+
+    if (
+      internalUid === null ||
+      internalUid === undefined ||
+      internalUid === 'local_user' ||
+      internalUid === 'null'
+    ) {
+      return false;
+    }
+
+    // 真の内部 user_id から数字のみを厳格抽出
+    const cleanId = String(internalUid).replace(/[^0-9]/g, '');
+    if (!cleanId) return false;
+
+    this._lastKickTime = now;
+
+    try {
+      const paramObj = {
+        uid: Number(cleanId),
+        selectedIndex: 0,
+        web_url: `https://www.gravity.place/user/${cleanId}`,
+        s: 'web',
+        b: 'user'
+      };
+      const innerUrl = `usercenter?0=${encodeURIComponent(JSON.stringify(paramObj))}`;
+      const deepLink = `slme://internal?type=5&ani=1&url=${encodeURIComponent(innerUrl)}`;
+
+      // シングルトン非表示 iframe キック方式（既存フレームがあれば先行除去）
+      const existing = document.getElementById(DEEPLINK_IFRAME_ID);
+      if (existing && existing.parentNode) {
+        existing.parentNode.removeChild(existing);
+      }
+
+      const iframe = document.createElement('iframe');
+      iframe.id = DEEPLINK_IFRAME_ID;
+      iframe.style.cssText =
+        'position:absolute;width:0;height:0;opacity:0;pointer-events:none;border:none;display:none;';
+      iframe.src = deepLink;
+      document.body.appendChild(iframe);
+
+      // ネイティブ捕捉後に安全に DOM から破棄（メモリリーク防止）
+      window.setTimeout(() => {
+        if (iframe.parentNode) {
+          iframe.parentNode.removeChild(iframe);
+        }
+      }, IFRAME_CLEANUP_DELAY_MS);
+
+      return true;
+    } catch (err) {
+      console.warn('[GravityRouter] openProfile failed:', err);
+      return false;
+    }
+  }
+};
 
 /* ============================================================================
  * 1. 自前 SVG アイコン ＆ 安全タップ補助ヘルパー（絵文字完全不使用）

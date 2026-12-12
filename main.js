@@ -1,12 +1,14 @@
 /**
  * main.js
- * @version v2.3 (Mini-Radar & Offscreen Indicators Removal + Clean 1-Line Stage Banner - Phase U8)
+ * @version v2.4 (Wiring to multi_match.js for Host CPU Bots & Multi Match Callbacks - Refactor Phase RF13)
  * @changes
- *   - 不要となった RadarHUD（./hud.js?v=1）および updateOffscreenIndicators（./dom_ui.js?v=1）のインポート・全呼び出し（buildActiveStageScene / beginPlayFromTitle / mainLoop / onContextRestored / Menu.onColorChange / onBoardSnapshotApplied）および #btn-radar タップバインドを完全撤去
- *   - ステージ開始バナー（showCurrentStageBanner() / buildActiveStageScene()）の隠しアイテムネタバレ・操作ヒント文を撤去し、見出し1行（STAGE 01 / LOOP 2 · STAGE 01 / BONUS STAGE / MULTI BATTLE）へ統一（それに伴い未使用となった ITEM_META / getStageDef / getBonusStageDef のインポートを整理）
- *   - 上記以外のソロ全50面・ボーナス面・2周目ループ・マルチ180秒対戦・動的 debug_tools.js ロード・lobby_ui.js 連携・60fps描画アキュムレータ・WebGLコンテキストロスト非破壊復帰の全挙動は v2.2 のまま 100% 維持
+ *   - Phase RF11 で一元集約した ./multi_match.js?v=1 から registerMultiMatchCallbacks / checkMultiMatchEnd / updateMultiCpuBots をインポートし、./entity.js?v=1 のインポートを updateAllEntities のみへ整理
+ *   - runPhysicsSubStep() で updatePlayer(subDtSec) の直後に updateMultiCpuBots(subDtSec) を実行するよう結線し、ホスト観戦中のCPU継続稼働および1フレーム内の物理処理順序を現行と 100% 完全一致で維持
+ *   - bootApplication() のマルチ決着コールバック登録呼び出しを registerEntityCallbacks() から registerMultiMatchCallbacks() へ切替
+ *   - 上記構造リファクタリング以外のソロ全50面・ボーナス面・2周目ループ・マルチ180秒対戦・動的 debug_tools.js ロード・lobby_ui.js 連携・60fps描画アキュムレータ・WebGLコンテキストロスト非破壊復帰の全挙動は v2.3 のまま 100% 維持
  *
  * @history
+ *   - v2.3 (Phase U8): 不要となった RadarHUD（./hud.js?v=1）および updateOffscreenIndicators（./dom_ui.js?v=1）の全呼び出し＆#btn-radar バインドを撤去し、ステージ開始バナーを見出し1行へ統一
  *   - v2.2 (Refactor Phase R5): デバッグコントローラーを debug_tools.js の完全絶対URL動的 import() へ分離し、ロビー・待機室UI参照を lobby_ui.js へ切り替えてスリム化
  *   - v2.1 (Phase 33): Stage B マルチプレイ統合結線（boot.js・NetworkManager・net_handlers.js・net_lobby_hooks.js・180秒マルチ対戦・リモート補間・1〜4位決着・ホスト再戦・Menu 4色＆チャット同期・window.UIController）を実装
  *   - v2.0 (Phase 19): 縦型スクロールボンバーマン進行（全50面・ボーナス面・2周目ループ・ミス/ゲームオーバー余韻）・4曲8bit BGM・30FPSミニレーダー・高空弾幕・ボトムシートメニュー・フル機能デバッグコントローラーを実装
@@ -87,8 +89,12 @@ import {
 } from './player_ctrl.js?v=1';
 
 import {
-  registerEntityCallbacks,
+  registerMultiMatchCallbacks,
   checkMultiMatchEnd,
+  updateMultiCpuBots
+} from './multi_match.js?v=1';
+
+import {
   updateAllEntities
 } from './entity.js?v=1';
 
@@ -759,12 +765,14 @@ function loadDebugToolsIfEnabled() {
  * ========================================================================== */
 
 /**
- * 60Hz 基準の固定物理サブステップ（プレイヤー＆CPU → 爆弾/爆風/敵8種AI/時間進行）
+ * 60Hz 基準の固定物理サブステップ（ローカルプレイヤー → マルチ空き枠CPU → 爆弾/爆風/敵8種AI/時間進行）
  * @param {number} subDtSec 固定サブステップ秒
  */
 function runPhysicsSubStep(subDtSec) {
   if (gameState.phase !== 'playing' || gameState.isWaitingStart) return;
   updatePlayer(subDtSec);
+  if (gameState.phase !== 'playing') return;
+  updateMultiCpuBots(subDtSec);
   if (gameState.phase !== 'playing') return;
   updateAllEntities(subDtSec);
 }
@@ -1066,13 +1074,13 @@ function bootApplication() {
   sound.bindRecovery();
   syncSoundButtonUI(sound.isEnabled());
 
-  // 5) プレイヤー ＆ エンティティ ＆ マルチネットワーク受信コールバック一括結線
+  // 5) プレイヤー ＆ マルチ決着 ＆ ネットワーク受信コールバック一括結線
   registerPlayerCallbacks({
     onForceReleaseInput: resetInputState,
     onCheckMultiMatchEnd: checkMultiMatchEnd
   });
 
-  registerEntityCallbacks({
+  registerMultiMatchCallbacks({
     onMultiMatchDecided: handleMultiMatchEnd
   });
 
