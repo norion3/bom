@@ -1,17 +1,22 @@
 /**
  * debug_tools.js
- * @version v1.1 (Mini-Radar RadarHUD Dependency Removal - Phase U9)
+ * @version v1.2 (Design Gallery Launcher, Lazy Dynamic Import, Panel Hide/Restore & Frame Render Bridge - Phase S9)
  * @changes
- *   - 不要となった RadarHUD（./hud.js?v=1）のインポートおよび3箇所の RadarHUD.markDirty() 呼び出し（ポンタン10体召喚・敵全滅＆扉開錠・足元アイテム出現）を撤去し、hud.js への依存を完全にゼロ化
- *   - ヘッダーへ @history 来歴セクションを追加（上記以外のデバッグCSS・DOM・全6セクションUI同期・8イベント安全タップ・一時停止/再開制御は v1.0 のまま 100% 維持）
+ *   - デバッグパネル最上部へ「デザイン図鑑（敵・アイテム・扉確認）」起動ボタン（#btn-debug-gallery）を追加し、タップ時に完全絶対 URL（${ASSET_BASE_URL}debug_gallery.js?v=${MODULE_VERSION}）で debug_gallery.js を遅延ロード＆起動する機能を追加
+ *   - 図鑑展開中は一時停止状態（panelOpen = true）を維持したまま #debug-panel を一時非表示にして上半分3Dプレビューの暗幕遮蔽を防止し、図鑑閉鎖時に #debug-panel 復帰および本編1フレーム即時復元（onRenderMainScene）を実行
+ *   - main.js の一時停止ループから図鑑3Dプレビューを 60fps 駆動するための renderGalleryFrame(visDt) ブリッジを export 追加し、closeDebugTools() 時に図鑑も確実に連動クローズするよう整合
+ *   - 上記デザイン図鑑結線およびヘッダー来歴以外のデバッグCSS・DOM・全6セクションUI同期・8イベント安全タップ・一時停止/再開制御は v1.1 のまま 100% 維持
  *
  * @history
+ *   - v1.1 (Phase U9): 不要となった RadarHUD（./hud.js?v=1）のインポートおよび3箇所の RadarHUD.markDirty() 呼び出しを撤去
  *   - v1.0 (Refactor Phase R1): style.js / dom_ui.js / main.js に分散していたフル機能デバッグ一式（#bomber-debug-styles・自前SVG・#btn-debug/#debug-panel・全6セクションUI＆アクション・ENABLE_DEBUG_TOOLS 動的ロード対応）を独立モジュールへ抽出
  *
  * Tier 4 デバッグ専用モジュール（本番公開時 ENABLE_DEBUG_TOOLS = false で未ロード・3層完全遮断）
  */
 
 import {
+  ASSET_BASE_URL,
+  MODULE_VERSION,
   ENABLE_DEBUG_TOOLS,
   TOTAL_STAGES,
   FIRE_MIN,
@@ -326,6 +331,16 @@ const DEBUG_CSS = `
   color: #a7f3d0;
 }
 
+.debug-opt-btn.is-gallery-launch {
+  padding: 9px 10px;
+  background: linear-gradient(90deg, rgba(14, 165, 233, 0.34) 0%, rgba(217, 119, 6, 0.36) 100%);
+  border-color: rgba(251, 191, 36, 0.72);
+  color: #fef08a;
+  font-size: 11.5px;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+}
+
 .debug-footer {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -368,11 +383,16 @@ const DEBUG_CSS = `
 let isDebugInitialized = false;
 let panelOpen = false;
 
+/** 遅延ロードされた debug_gallery.js モジュール参照（図鑑初回起動時のみ読込） */
+let galleryApi = null;
+let galleryLoadPromise = null;
+
 /** デバッグ UI DOM 参照キャッシュ */
 const refs = {
   btnDebug: null,
   debugPanel: null,
   btnDebugClose: null,
+  btnDebugGallery: null,
   btnDebugGod: null,
   debugStageVal: null,
   debugStageStepBtns: [],
@@ -419,7 +439,8 @@ const hostCtx = {
   onResumeAfterClose: null,
   onEnsurePlayingFromTitle: null,
   onLaunchDebugStage: null,
-  onSyncBgm: null
+  onSyncBgm: null,
+  onRenderMainScene: null
 };
 
 /* ============================================================================
@@ -443,7 +464,7 @@ function injectDebugStyles() {
 }
 
 /**
- * フル機能デバッグパネルの HTML マークアップを構築（6セクション完備・絵文字0）
+ * フル機能デバッグパネルの HTML マークアップを構築（図鑑起動＋全6セクション完備・絵文字0）
  * @returns {string}
  */
 function buildDebugMarkup() {
@@ -517,6 +538,10 @@ function buildDebugMarkup() {
           '</div>' +
         '</div>' +
         '<div class="debug-body">' +
+          '<div class="debug-section">' +
+            '<div class="debug-section-label">0. DESIGN GALLERY（別画面デザイン確認）</div>' +
+            '<div id="btn-debug-gallery" class="debug-opt-btn is-gallery-launch" role="button" tabindex="0">デザイン図鑑（敵・アイテム・扉確認）</div>' +
+          '</div>' +
           '<div class="debug-section">' +
             '<div class="debug-section-label">1. GOD MODE（無敵検証）</div>' +
             '<div id="btn-debug-god" class="debug-opt-btn" role="button" tabindex="0">GOD MODE: OFF</div>' +
@@ -599,6 +624,7 @@ function mountDebugDOM(appRoot) {
   refs.btnDebug = appRoot.querySelector('#btn-debug');
   refs.debugPanel = appRoot.querySelector('#debug-panel');
   refs.btnDebugClose = appRoot.querySelector('#btn-debug-close');
+  refs.btnDebugGallery = appRoot.querySelector('#btn-debug-gallery');
   refs.btnDebugGod = appRoot.querySelector('#btn-debug-god');
   refs.debugStageVal = appRoot.querySelector('#debug-stage-val');
   refs.debugStageStepBtns = Array.from(appRoot.querySelectorAll('[data-debug-stage-step]'));
@@ -644,8 +670,90 @@ function mountDebugDOM(appRoot) {
 }
 
 /* ============================================================================
- * 4. 状態ブリッジ・UI同期・開閉・一時停止制御
+ * 4. デザイン図鑑遅延ロード・状態ブリッジ・UI同期・開閉・一時停止制御
  * ========================================================================== */
+
+/**
+ * debug_gallery.js を完全絶対URLで遅延ロードしてキャッシュ取得（本番公開時は未到達）
+ * @returns {Promise<object|null>}
+ */
+function ensureDebugGalleryLoaded() {
+  if (!ENABLE_DEBUG_TOOLS) return Promise.resolve(null);
+  if (galleryApi) return Promise.resolve(galleryApi);
+  if (galleryLoadPromise) return galleryLoadPromise;
+
+  const galleryUrl = `${ASSET_BASE_URL}debug_gallery.js?v=${MODULE_VERSION}`;
+  galleryLoadPromise = import(galleryUrl)
+    .then((mod) => {
+      if (mod && typeof mod.openDebugGallery === 'function') {
+        galleryApi = mod;
+        return galleryApi;
+      }
+      return null;
+    })
+    .catch((err) => {
+      console.warn('[DebugTools] Failed to load debug_gallery.js:', err);
+      return null;
+    })
+    .finally(() => {
+      galleryLoadPromise = null;
+    });
+
+  return galleryLoadPromise;
+}
+
+/**
+ * デバッグパネルからデザイン図鑑別画面を起動する
+ * - 一時停止状態（panelOpen=true）を維持したまま #debug-panel を一時非表示にして上半分3Dプレビューを鮮明表示
+ */
+function launchDebugGallery() {
+  if (!ENABLE_DEBUG_TOOLS || gameState.mode !== 'solo') return;
+  if (hostCtx.isModelReady && !hostCtx.isModelReady()) return;
+
+  ensureDebugGalleryLoaded().then((mod) => {
+    if (!mod || !panelOpen) return;
+
+    if (refs.debugPanel) {
+      refs.debugPanel.classList.add('is-hidden');
+    }
+
+    mod.openDebugGallery({
+      onDropItem: (itemType) => {
+        if (!ENABLE_DEBUG_TOOLS || gameState.mode !== 'solo') return;
+        applyDebugLoadout(debugDraft);
+        closeDebugTools(true);
+        if (gameState.phase === 'title' && typeof hostCtx.onEnsurePlayingFromTitle === 'function') {
+          hostCtx.onEnsurePlayingFromTitle();
+        }
+        debugDropItemAtPlayer(itemType);
+      },
+      onAfterClose: () => {
+        if (typeof hostCtx.onRenderMainScene === 'function') {
+          hostCtx.onRenderMainScene();
+        }
+        if (panelOpen && refs.debugPanel) {
+          refs.debugPanel.classList.remove('is-hidden');
+        }
+      }
+    });
+  });
+}
+
+/**
+ * main.js のデバッグ一時停止ブロックから呼び出す図鑑フレーム描画ブリッジ
+ * @param {number} visDt 秒
+ * @returns {boolean} 図鑑が展開中で描画を実行した場合 true
+ */
+export function renderGalleryFrame(visDt) {
+  if (!ENABLE_DEBUG_TOOLS || !galleryApi) return false;
+  if (typeof galleryApi.isDebugGalleryOpen === 'function' && galleryApi.isDebugGalleryOpen()) {
+    if (typeof galleryApi.renderDebugGalleryFrame === 'function') {
+      galleryApi.renderDebugGalleryFrame(visDt);
+    }
+    return true;
+  }
+  return false;
+}
 
 /**
  * dom_ui.js 側の軽量ブリッジ（input.js / main.js 共通参照）へ展開状態を同期通知
@@ -783,13 +891,18 @@ export function openDebugTools() {
 }
 
 /**
- * デバッグパネルを閉じる（resumeLoop=true の場合は通常ループ・BGMを安全再開）
+ * デバッグパネルを閉じる（展開中のデザイン図鑑も連動閉鎖・resumeLoop=true で通常ループ＆BGMを安全再開）
  * @param {boolean} [resumeLoop=false]
  */
 export function closeDebugTools(resumeLoop = false) {
   if (!ENABLE_DEBUG_TOOLS) return;
 
   notifyOpenStateBridge(false);
+
+  if (galleryApi && typeof galleryApi.closeDebugGallery === 'function') {
+    galleryApi.closeDebugGallery();
+  }
+
   if (refs.debugPanel) {
     refs.debugPanel.classList.add('is-hidden');
   }
@@ -824,7 +937,7 @@ export function toggleDebugTools() {
 }
 
 /* ============================================================================
- * 5. 全6セクション 8イベント安全タップ結線
+ * 5. 全セクション 8イベント安全タップ結線
  * ========================================================================== */
 
 /**
@@ -836,6 +949,17 @@ function bindAllDebugControls() {
 
   tap(refs.btnDebug, toggleDebugTools, { debounceMs: 300 });
   tap(refs.btnDebugClose, () => closeDebugTools(true), { debounceMs: 300 });
+
+  // 0) デザイン図鑑（別画面）起動ボタン
+  tap(
+    refs.btnDebugGallery,
+    () => {
+      if (!ENABLE_DEBUG_TOOLS) return;
+      sound.playUiTap();
+      launchDebugGallery();
+    },
+    { debounceMs: 280 }
+  );
 
   // 1) GOD MODE トグル
   tap(
@@ -1119,7 +1243,8 @@ function bindAllDebugControls() {
  *   onResumeAfterClose?: () => void,
  *   onEnsurePlayingFromTitle?: () => void,
  *   onLaunchDebugStage?: (cfg: {targetStage: number, isBonus: boolean, draft: object}) => void,
- *   onSyncBgm?: () => void
+ *   onSyncBgm?: () => void,
+ *   onRenderMainScene?: () => void
  * }} [ctx={}]
  * @returns {boolean}
  */
@@ -1132,6 +1257,7 @@ export function initDebugTools(ctx = {}) {
     if (typeof ctx.onEnsurePlayingFromTitle === 'function') hostCtx.onEnsurePlayingFromTitle = ctx.onEnsurePlayingFromTitle;
     if (typeof ctx.onLaunchDebugStage === 'function') hostCtx.onLaunchDebugStage = ctx.onLaunchDebugStage;
     if (typeof ctx.onSyncBgm === 'function') hostCtx.onSyncBgm = ctx.onSyncBgm;
+    if (typeof ctx.onRenderMainScene === 'function') hostCtx.onRenderMainScene = ctx.onRenderMainScene;
   }
 
   if (isDebugInitialized) {

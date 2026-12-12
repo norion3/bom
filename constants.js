@@ -1,11 +1,12 @@
 /**
  * constants.js
- * @version v2.4 (Max Safe Robot Visibility Scale 0.280 with Zero Balance Impact - Phase P1)
+ * @version v2.5 (Telephoto Miniature Camera FOV 24deg & Elevation 64deg - Phase S1)
  * @changes
- *   - ゲームバランス（当たり判定 PLAYER_RADIUS=0.34・速度・角補正・カメラ距離）を一切変更せずロボットの視認性を最大安全サイズまで引き上げるため、ROBOT_MODEL_SCALE を 0.245 → 0.280（身長 1.25u・壁 0.68u の 1.84倍・投影面積 +30.6%・壁際走行めり込みなし）へ更新
- *   - 上記 ROBOT_MODEL_SCALE およびヘッダー来歴以外の全定数・グリッド寸法・カメラ定数・4色パレット・プール上限・アイテム/シークレット/敵定義・安全ユーティリティは v2.3 のまま 100% 維持
+ *   - 3Dカメラ定数を望遠箱庭カメラ最適化仕様（CAMERA_FOV: 39 → 24、CAMERA_ELEVATION_DEG: 57 → 64）へ更新し、縦長画面上端の台形すぼみと1マス縮小を解消（CAMERA_LEAD_Z: -1.2 は維持）
+ *   - 上記 CAMERA_FOV / CAMERA_ELEVATION_DEG およびヘッダー来歴以外の全定数・グリッド寸法・ロボットスケール・4色パレット・プール上限・アイテム/シークレット/敵定義・安全ユーティリティは v2.4 のまま 100% 維持
  *
  * @history
+ *   - v2.4 (Phase P1): ゲームバランス（当たり判定 PLAYER_RADIUS=0.34・速度・角補正・カメラ距離）を一切変更せずロボットの視認性を最大安全サイズまで引き上げるため、ROBOT_MODEL_SCALE を 0.245 → 0.280（身長 1.25u・壁 0.68u の 1.84倍・投影面積 +30.6%・壁際走行めり込みなし）へ更新
  *   - v2.3 (Phase F1): SOLO_GRID_ROWS を 25 → 35 へ拡張し、初代オマージュのソロ通常面限定シークレットボーナス6種定数（SECRET_TYPES / SECRET_META）を追加
  *   - v2.2 (Phase C1): ロボ視認性最適化のため 3D カメラ定数（CAMERA_FOV: 44 → 39、CAMERA_ELEVATION_DEG: 68 → 57、CAMERA_LEAD_Z: -1.8 → -1.2）および ROBOT_MODEL_SCALE（0.22 → 0.245）を黄金比へ更新
  *   - v2.1 (Phase V1): ROBOT_COLORS を高視認性新4色パレット（YELLOW / CYAN / PINK / LIME）へ刷新し、MAX_BLAST_POOL を 64 → 112 へ拡張
@@ -63,9 +64,9 @@ export const DIRS_4 = Object.freeze([
   Object.freeze({ name: 'right', dc:  1, dr:  0, rotY:  Math.PI * 0.5 })
 ]);
 
-/** 3Dカメラ設計定数（仰角 57度・FOV 39度望遠寄り・下端基準手前外壁見切れ 0px・上方向先行注視） */
-export const CAMERA_FOV = 39;
-export const CAMERA_ELEVATION_DEG = 57;
+/** 3Dカメラ設計定数（望遠箱庭カメラ：仰角 64度・FOV 24度・下端基準手前外壁見切れ 0px・上方向先行注視） */
+export const CAMERA_FOV = 24;
+export const CAMERA_ELEVATION_DEG = 64;
 export const CAMERA_LEAD_Z = -1.2;
 
 /** Retina DPR 上限（3D WebGL 最大 2x 制限） */

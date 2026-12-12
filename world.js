@@ -1,13 +1,13 @@
 /**
  * world.js
- * @version v2.6 (Delegation to actor_meshes.js & world_fx.js with Context Binding and Re-Exports - Refactor Phase RF8)
+ * @version v2.7 (Telephoto Camera Near/Far Depth Precision, Distant Fog & 30u Symmetric Shadow Range - Phase S3)
  * @changes
- *   - Phase RF5 で分離した ./actor_meshes.js?v=1 へ敵8種・4色ロボ・スリム楕円オーラ・フォールバック・AnimController のインポート先を切替
- *   - Phase RF7 で分離した ./world_fx.js?v=1 へ短期演出（ソフトレンガひび割れ崩壊・敵やられ2拍子・案B2開閉ドア更新・サドンデス警告枠＆プレッシャーブロック）・シークレットボーナス3D管理・マルチ敗者アイテムドロップ・updateStageVisuals() を委譲し、既存呼び出し元（entity.js / player_ctrl.js / net_handlers.js / main.js）無修正互換のため全公開関数を再エクスポート維持
- *   - モジュール読み込み時に bindWorldFxContext({ world3D, spawnParticles, removeEntityMesh, spawnItemEntity }) を実行して循環参照ゼロ＆初期化前クラッシュ防護を確立し、clearStageWorld() → clearStageFx() および rebuildStageAfterContextRestore() → restoreSecretBonusAfterContextRestore() を接続
- *   - 上記2分割リファクタリング以外の 3Dシーン初期化・O(1)3種プール（粒子96/爆風112/爆弾24）・4色ロボ構築・シャドウ可視帯追従・地形 InstancedMesh 構築・案B2扉初期配置・エンティティスポナー・WebGL非破壊復帰ロジックは v2.5 のまま 100% 維持
+ *   - 望遠箱庭カメラ化（FOV 24° × 仰角 64°・カメラ距離約 54〜64u）に合わせて、initWorld() の camera.near を 0.1 → 2.0（深度分解能を約20倍へ向上し爆風・階段の Z ファイティングを防止）、camera.far を 140 → 220、および初期フォグを THREE.Fog(0x09240b, 36, 86) → THREE.Fog(0x09240b, 110, 190) へ更新し、プレイ盤面の霧かぶり 0% を保証
+ *   - 望遠化で上下対称になった可視帯に合わせて SHADOW_RANGE を 28 → 30 へ拡張し、updateShadowCameraFollow() の通常視点注視オフセットを zLook - 2.0 → zLook - 0.6 へ調整（画面上下端の影切れ 0% 保証）
+ *   - 上記望遠箱庭カメラ光学整合およびヘッダー来歴以外の全プール管理・4色ロボ構築・地形 InstancedMesh・エンティティスポナー・WebGL非破壊復帰・world_fx.js 委譲＆互換再エクスポートは v2.6 のまま 100% 維持
  *
  * @history
+ *   - v2.6 (Refactor Phase RF8): actor_meshes.js へ敵・ロボ系インポートを切替、world_fx.js へ短期演出・サドンデス・シークレット3D・マルチ敗者ドロップ・updateStageVisuals() を委譲＆互換再エクスポート維持、モジュール読込時 bindWorldFxContext() および復帰時 restoreSecretBonusAfterContextRestore() を接続
  *   - v2.5 (Phase G2): buildStageWorld() / revealDoorVisual() の applyDoorVisualState() へ immediate = true を指定し、updateStageVisuals() を案B2奥側ヒンジ滑らか開閉アニメ（約0.22s・再封印時自動閉鎖）＆開錠時地下階段暖色ブレスへ刷新
  *   - v2.4 (Phase F6): updateShadowCameraFollow() の通常視点カメラ注視点基準／演出ズーム自機基準の自動切替（11x35 影切れ 0% 保証）、敵やられ2拍子演出（0.14s ギョッと膨張＆震え → 0.24s 跳ねスピン消滅）、およびシークレットボーナス3Dビジュアル管理（スポーン・消去・ボビング＆スパークル・clearStageWorld / rebuildStageAfterContextRestore 整合）を実装
  *   - v2.3 (Phase C4): 初代グレーベベルハード壁 InstancedMesh 1本化（高さ 0.68u）・SHADOW_RANGE 28u 拡張・WebGL復帰時 markSharedTexturesForRestore()・ソフトレンガひび割れ崩壊（0.24s）・敵スピン吹っ飛び（0.30s）・マルチサドンデス プレッシャーブロック管理・正面固定16x16アイテムパネル・循環参照ゼロのマルチ敗者アイテムドロップ dropDefeatedPlayerItems() を実装
@@ -163,8 +163,8 @@ let contextRestoredCallback = null;
 /** InstancedMesh 行列生成用の事前確保ダミーオブジェクト（ゼロアロケーション） */
 const _instDummy = new THREE.Object3D();
 
-/** シャドウマップ（1024x1024・範囲 28x28：仰角57度カメラ縦可視幅23.3行の端まで影切れゼロ）の1テクセル刻み幅 */
-const SHADOW_RANGE = 28;
+/** シャドウマップ（1024x1024・範囲 30x30：望遠64度カメラ上下対称可視帯の端まで影切れゼロ）の1テクセル刻み幅 */
+const SHADOW_RANGE = 30;
 const SHADOW_TEXEL = SHADOW_RANGE / 1024;
 const SHADOW_TAN_ELEV = Math.max(0.1, Math.tan(THREE.MathUtils.degToRad(CAMERA_ELEVATION_DEG)));
 
@@ -502,9 +502,9 @@ export function initWorld(containerEl, callbacks = {}) {
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x09240b);
-  scene.fog = new THREE.Fog(0x09240b, 36, 86);
+  scene.fog = new THREE.Fog(0x09240b, 110, 190);
 
-  const camera = new THREE.PerspectiveCamera(CAMERA_FOV, w / Math.max(1, h), 0.1, 140);
+  const camera = new THREE.PerspectiveCamera(CAMERA_FOV, w / Math.max(1, h), 2.0, 220);
   camera.position.set(0, 18, 12);
   camera.lookAt(0, 0, 5);
 
@@ -616,7 +616,7 @@ export function initWorld(containerEl, callbacks = {}) {
 
 /**
  * DirectionalLight のシャドウカメラを画面可視帯／演出ズームへ自動切替追従させる（第5章 5.3・循環参照ゼロ）
- * - 通常視点（playing / title / waiting）：world3D.camera の位置から仰角57度の注視点 zLook を逆算し (zLook - 2.0) 基準で追従（11x35 盤面上下端での影切れ 0% 保証）
+ * - 通常視点（playing / title / waiting）：world3D.camera の位置から仰角64度の注視点 zLook を逆算し (zLook - 0.6) 基準で追従（11x35 盤面上下端での影切れ 0% 保証）
  * - 演出ズーム中（stage_clear / bonus_clear / ending / miss / gameover）：ローカル自機位置基準へ自動切替
  * - 1テクセル幅（SHADOW_TEXEL）刻みへスナップ丸めすることで縦スクロール時の影泳ぎを完全防止
  */
@@ -639,7 +639,7 @@ export function updateShadowCameraFollow() {
     const camZ = safeFinite(world3D.camera.position.z, 12.0);
     const zLook = camZ - (camY / SHADOW_TAN_ELEV);
     targetX = 0;
-    targetZ = zLook - 2.0;
+    targetZ = zLook - 0.6;
   } else {
     const lp = resolveLocalPlayer();
     targetX = safeFinite(lp.x, 0);

@@ -1,13 +1,14 @@
 /**
  * materials.js
- * @version v2.7 (Delegation to textures.js / item_textures.js & Actor Mesh Removal for 4-Way Split - Refactor Phase RF6)
+ * @version v2.8 (Plan C Full-Retract Wooden Door with 100% High-Contrast Underground Stairs, Gold Frame, Black-Outlined Gold Guide Arrow & Enlarged Item Panels - Phase S6)
  * @changes
- *   - Phase RF3 で分離した ./textures.js?v=1 へ Three.js 単一基点・共有テクスチャ保護キャッシュ（THREE / sharedTexturesSet / getSharedTexture / markSharedTexturesForRestore）および地形・扉・地下階段・赤警告枠テクスチャを委譲し、既存呼び出し元の完全互換のため互換再エクスポートを維持
- *   - Phase RF4 で分離した ./item_textures.js?v=1 へ 128x128 高精細フルカラーアイテム8種＆シークレット6種テクスチャ（getClassicItemPanelTexture / getSecretBonusPanelTexture）を委譲
- *   - Phase RF5 で ./actor_meshes.js?v=1 へ分離済みのかわいい敵8種メッシュ工場・縦長スリム楕円オーラ・フォールバックロボット・4色ロボ着色＆インプレース色変更・AnimController（および不要となった constants.js の ROBOT_COLORS / ENEMY_TYPES / ENEMY_META インポート）を除去してスリム化
- *   - 上記4分割リファクタリング以外の共有Geo/Matキャッシュ・disposeHierarchy・パーティクル・爆弾・ターゲットリング・初代3Dギザギザ十字爆風・地形/扉/プレッシャーブロック・アイテム8種＆シークレット6種パネル工場のロジックとパラメータは v2.6 のまま 100% 維持
+ *   - 出口の扉（createDoorMesh / applyDoorVisualState）を案C（完全収納＋100%地下階段モード）へ刷新：敵全滅の開錠時はドア板（door-leaf-pivot）を奥側へスライド縮小して完全非表示（visible = false・ノイズ0%＆北マス干渉0.00u）へ移行し、1マス全面へ textures.js (v1.1) の高コントラスト地下階段（getClassicDoorOpenStairsTexture）および輝くゴールド石枠（door_frame_gold_open）を適用
+ *   - 開錠中のみ階段中央上空（y = 0.74 基準・北マス侵入 0.00u）へ表示される黒縁取り付き黄金逆三角ガイド（door-guide：共有2メッシュ軽量・64°カメラ正立チルト）を追加し、applyDoorVisualState() で封印（閉鎖・再封印）・開錠・WebGL復帰の全状態を枠色・階段テクスチャ・ドア収納・ガイド表示ごと一括同期
+ *   - 望遠箱庭カメラとの相乗効果で視認性を最大化するため、createItemMesh() の台座を 0.80 → 0.84・上面パネルを 0.72 → 0.78 へ微拡大し、createSecretBonusMesh() の上面パネルも 0.74 → 0.78 へ統一（2メッシュ軽量構成は維持）
+ *   - 上記出口の扉刷新・アイテム上面微拡大およびヘッダー来歴以外の共有キャッシュ・disposeHierarchy・パーティクル・爆弾・ターゲットリング・初代3Dギザギザ十字爆風・ハード壁・元祖シンプル3段ソフトレンガ・プレッシャーブロックは v2.7 のまま 100% 維持
  *
  * @history
+ *   - v2.7 (Refactor Phase RF6): textures.js / item_textures.js へテクスチャ部を委譲＆互換再エクスポート維持、actor_meshes.js へ分離済みの敵8種＆4色ロボ＆AnimController を除去して4分割スリム化
  *   - v2.6 (Phase P3): 通常パワーアップ8種＆シークレット6種を 128x128 高精細フルカラーベクターアイコンへ刷新、ソフトブロックを元祖シンプル3段フラットグレーレンガへ刷新、無敵オーラを縦長スリム楕円フィットへ整合
  *   - v2.5 (Phase G1): 出口の扉から緑光柱・SFリング・緑発光を完全撤去し、初代赤茶6パネル木製ドアテクスチャ＋クラシック石造り地下階段テクスチャおよび奥側ヒンジ開閉構造（door-leaf-pivot: 0 ↔ -1.18 rad）へ刷新
  *   - v2.4 (Phase F5): 初代オマージュ 16x16 ドット絵シークレットボーナス6種パネル createSecretBonusMesh()（白パール地＋カラフルドット絵＋発光リム・SRGBColorSpace・NearestFilter・2メッシュ軽量）を追加
@@ -39,6 +40,7 @@ import {
   getSoftBrickTexture,
   getClassicDoorTexture,
   getClassicDoorStairsTexture,
+  getClassicDoorOpenStairsTexture,
   getPressureWarningTexture
 } from './textures.js?v=1';
 
@@ -616,11 +618,48 @@ export function configureBlastMeshVariant(mesh, dirIdx = -1, isEnd = false) {
 }
 
 /* ============================================================================
- * 4. 初代忠実 地形（ハードブロック・1メッシュシンプル3段レンガ・開閉木製ドア＆階段・プレッシャーブロック）
+ * 4. 初代忠実 地形（ハードブロック・1メッシュシンプル3段レンガ・案C完全収納ドア＆100%地下階段・プレッシャーブロック）
  * ========================================================================== */
 
-/** 案B2 出口の扉：奥側ヒンジ開錠時の目標角度（約68度・隣マス干渉 0.000u・階段 100% 露出） */
-const DOOR_OPEN_ANGLE_RAD = -1.18;
+/** 案C 出口の扉：黒縁取り黄金 ▼ ガイドの基準高さ（y = 0.68..0.80 ボビング・北マス侵入 0.00u） */
+const DOOR_GUIDE_BASE_Y = 0.74;
+
+/**
+ * 案C 開錠ガイド用の下向き逆三角形 2D Shape を生成（CCW・表面法線 +Z）
+ * @param {number} halfW
+ * @param {number} halfH
+ * @returns {THREE.Shape}
+ */
+function buildDoorGuideTriangleShape(halfW, halfH) {
+  const s = new THREE.Shape();
+  s.moveTo(-halfW, halfH);
+  s.lineTo(0, -halfH);
+  s.lineTo(halfW, halfH);
+  s.closePath();
+  return s;
+}
+
+/**
+ * 案C 開錠ガイド用の共有 ExtrudeGeometry を生成
+ * @param {string} key
+ * @param {number} halfW
+ * @param {number} halfH
+ * @param {number} depth
+ * @returns {THREE.ExtrudeGeometry}
+ */
+function getDoorGuideTriangleGeo(key, halfW, halfH, depth) {
+  return getSharedGeometry(key, () => {
+    const g = new THREE.ExtrudeGeometry(buildDoorGuideTriangleShape(halfW, halfH), {
+      depth,
+      bevelEnabled: false,
+      curveSegments: 1,
+      steps: 1
+    });
+    g.translate(0, 0, -depth * 0.5);
+    g.computeVertexNormals();
+    return g;
+  });
+}
 
 /**
  * 4a) 初代グレーベベル・ハードブロック用共有マテリアル取得（InstancedMesh 1本＆落下ブロック共用）
@@ -674,7 +713,7 @@ export function createSoftBrickMesh(brickHex = 0xc4c8ce) {
   const safeHex = Number.isFinite(brickHex) ? (brickHex >>> 0) : 0xc4c8ce;
   const group = new THREE.Group();
 
-  // 1メッシュ完結（盤面80レンガで -240 ドローコール削減・高さ 0.60u で57度カメラ壁裏視認性最適化）
+  // 1メッシュ完結（盤面80レンガで -240 ドローコール削減・高さ 0.60u で見下ろし壁裏視認性最適化）
   const baseGeo = getSharedBoxGeo(TILE_SIZE * 0.96, 0.60, TILE_SIZE * 0.96);
   const baseMat = getSoftBrickMaterial(safeHex, false);
   const base = new THREE.Mesh(baseGeo, baseMat);
@@ -690,32 +729,32 @@ export function createSoftBrickMesh(brickHex = 0xc4c8ce) {
 }
 
 /**
- * 5) 初代忠実・案B2 クラシック赤茶6パネル開閉木製ドア＋石造り地下階段メッシュ生成
- *    - 緑光柱・SFリング・緑色自己発光を完全撤去（半透明オーバードローゼロ）
- *    - 敵残存中：床にピタッと閉じた初代赤茶6パネル木製ドア
- *    - 敵全滅時：奥側ヒンジ（door-leaf-pivot）で木製ドア板が奥へパカッと開き（-1.18 rad）、地下階段が出現
+ * 5) 案C：初代赤茶6パネル木製ドア（封印時）⇔ 完全収納＆100%高コントラスト地下階段＋ゴールド石枠＋黒縁黄金 ▼ ガイド（開錠時）
+ *    - 敵残存中（封印）：こげ茶木枠＋床にピタッと閉じた赤茶6パネル木製ドア（ガイド非表示）
+ *    - 敵全滅時（開錠）：ドア板が奥側へサッとスライド縮小して完全消滅（visible = false・ノイズ 0%・北マス干渉 0.00u）、
+ *      1マス全面に高コントラスト地下階段＋ゴールド石枠＋控えめな黒縁黄金 ▼ ガイドが出現
  * @returns {THREE.Group}
  */
 export function createDoorMesh() {
   const group = new THREE.Group();
   group.name = 'exit-door';
 
-  // 1) 外枠こげ茶木フレーム
-  const frameGeo = getSharedBoxGeo(0.86, 0.08, 0.86);
-  const frameMat = getSharedStandardMat('door_frame_wood_v2', {
+  // 1) 外枠フレーム（封印時：こげ茶木枠 / 開錠時：明るいゴールド石枠へ切替）
+  const frameGeo = getSharedBoxGeo(0.88, 0.08, 0.88);
+  const frameLockedMat = getSharedStandardMat('door_frame_wood_v2', {
     color: 0x3b1502,
     roughness: 0.78,
     metalness: 0.06
   });
-  const frame = new THREE.Mesh(frameGeo, frameMat);
+  const frame = new THREE.Mesh(frameGeo, frameLockedMat);
   frame.name = 'door-frame';
   frame.position.y = 0.04;
   frame.receiveShadow = true;
   group.add(frame);
 
-  // 2) 床下のクラシック石造り地下階段プレーン（開錠時にドア板が開いて露出）
-  const stairsGeo = getSharedGeometry('door_stairs_plane', () => {
-    const g = new THREE.PlaneGeometry(0.74, 0.74);
+  // 2) 床下のクラシック地下階段プレーン（1マス全面 0.80u：開錠時は 128x128 高コントラスト版へ切替）
+  const stairsGeo = getSharedGeometry('door_stairs_plane_v2', () => {
+    const g = new THREE.PlaneGeometry(0.80, 0.80);
     g.rotateX(-Math.PI / 2);
     return g;
   });
@@ -733,12 +772,12 @@ export function createDoorMesh() {
   stairs.receiveShadow = true;
   group.add(stairs);
 
-  // 3) 奥側ヒンジピボット（z = -0.37 基準で奥側へ立ち上がり、57度カメラから階段を 100% 露出）
+  // 3) 奥側基準ドア板ピボット（z = -0.39 基準：scale.z を 1→0 へ縮めることで奥へスライド収納＆完全非表示化）
   const leafPivot = new THREE.Group();
   leafPivot.name = 'door-leaf-pivot';
-  leafPivot.position.set(0, 0.095, -0.37);
+  leafPivot.position.set(0, 0.095, -0.39);
 
-  const panelGeo = getSharedBoxGeo(0.74, 0.044, 0.74);
+  const panelGeo = getSharedBoxGeo(0.78, 0.044, 0.78);
   const panelWoodMat = getSharedStandardMat('door_wood_classic_6panel', {
     color: 0xffffff,
     map: getClassicDoorTexture(),
@@ -749,53 +788,115 @@ export function createDoorMesh() {
   });
   const panel = new THREE.Mesh(panelGeo, panelWoodMat);
   panel.name = 'door-panel';
-  panel.position.set(0, 0.022, 0.37);
+  panel.position.set(0, 0.022, 0.39);
   panel.castShadow = true;
   panel.receiveShadow = true;
   leafPivot.add(panel);
   group.add(leafPivot);
 
+  // 4) 開錠中専用・黒縁取り付き黄金 ▼ ガイド（階段中央上空 y = 0.68..0.80・北マス侵入 0.00u・64°カメラ正立チルト）
+  const guide = new THREE.Group();
+  guide.name = 'door-guide';
+  guide.position.set(0, DOOR_GUIDE_BASE_Y, 0);
+  guide.rotation.x = -0.45;
+  guide.visible = false;
+
+  const guideOutlineGeo = getDoorGuideTriangleGeo('door_guide_outline_tri', 0.175, 0.142, 0.036);
+  const guideOutlineMat = getSharedBasicMat('door_guide_outline_black', {
+    color: 0x0f172a,
+    transparent: false
+  });
+  const guideOutline = new THREE.Mesh(guideOutlineGeo, guideOutlineMat);
+  guideOutline.position.z = -0.008;
+  guideOutline.renderOrder = 3;
+  guide.add(guideOutline);
+
+  const guideFillGeo = getDoorGuideTriangleGeo('door_guide_fill_tri', 0.145, 0.115, 0.048);
+  const guideFillMat = getSharedBasicMat('door_guide_fill_gold', {
+    color: 0xfde047,
+    transparent: false
+  });
+  const guideFill = new THREE.Mesh(guideFillGeo, guideFillMat);
+  guideFill.position.z = 0.004;
+  guideFill.renderOrder = 4;
+  guide.add(guideFill);
+
+  group.add(guide);
+
   group.userData.doorRefs = {
+    frame,
     leafPivot,
     panel,
-    stairs
+    stairs,
+    guide
   };
   group.userData.isOpen = false;
+  group.userData.openProgress = 0;
+  group.userData.targetOpenProgress = 0;
   group.userData.targetOpenAngle = 0;
 
   return group;
 }
 
 /**
- * 出口の扉の封印（閉じた初代赤茶6パネル木製ドア）／開錠（奥へ開いて地下階段露出）状態を更新
+ * 出口の扉の封印（閉じた赤茶6パネル木製ドア＋こげ茶枠）／開錠（ドア板完全収納＋ゴールド枠＋100%地下階段＋黄金 ▼ ガイド）状態を一括同期
  * @param {THREE.Group|null} doorGroup
  * @param {boolean} isOpen
- * @param {boolean} [immediate=false] true で開閉アニメせず目標角度へ即時スナップ（初期構築・WebGL復帰用）
+ * @param {boolean} [immediate=false] true でスライドアニメせず目標状態へ即時スナップ（初期構築・扉露出・WebGL復帰用）
  */
 export function applyDoorVisualState(doorGroup, isOpen, immediate = false) {
   if (!doorGroup) return;
   const open = Boolean(isOpen);
-  const targetAngle = open ? DOOR_OPEN_ANGLE_RAD : 0;
+  const targetProgress = open ? 1 : 0;
 
   doorGroup.userData.isOpen = open;
-  doorGroup.userData.targetOpenAngle = targetAngle;
+  doorGroup.userData.targetOpenProgress = targetProgress;
+  doorGroup.userData.targetOpenAngle = 0;
 
   const refs = doorGroup.userData && doorGroup.userData.doorRefs;
+  const frame = (refs && refs.frame) || doorGroup.getObjectByName('door-frame');
   const leafPivot = (refs && refs.leafPivot) || doorGroup.getObjectByName('door-leaf-pivot');
   const stairs = (refs && refs.stairs) || doorGroup.getObjectByName('door-stairs');
+  const guide = (refs && refs.guide) || doorGroup.getObjectByName('door-guide');
 
-  if (leafPivot && immediate) {
-    leafPivot.rotation.x = targetAngle;
+  if (leafPivot) {
+    leafPivot.rotation.x = 0;
+    if (immediate) {
+      doorGroup.userData.openProgress = targetProgress;
+      leafPivot.visible = !open;
+      leafPivot.scale.set(1, 1, open ? 0.01 : 1);
+    } else {
+      // 開錠／再封印の 0.18s スライド遷移開始のため可視化（完了時の非表示化は world_fx.js が担当）
+      leafPivot.visible = true;
+    }
+  } else if (immediate) {
+    doorGroup.userData.openProgress = targetProgress;
+  }
+
+  if (frame) {
+    frame.material = open
+      ? getSharedStandardMat('door_frame_gold_open', {
+          color: 0xfacc15,
+          emissive: 0xd97706,
+          emissiveIntensity: 0.34,
+          roughness: 0.36,
+          metalness: 0.45
+        })
+      : getSharedStandardMat('door_frame_wood_v2', {
+          color: 0x3b1502,
+          roughness: 0.78,
+          metalness: 0.06
+        });
   }
 
   if (stairs) {
     stairs.material = open
-      ? getSharedStandardMat('door_stairs_open', {
+      ? getSharedStandardMat('door_stairs_open_v2', {
           color: 0xffffff,
-          map: getClassicDoorStairsTexture(),
+          map: getClassicDoorOpenStairsTexture(),
           emissive: 0xfef08a,
-          emissiveIntensity: 0.12,
-          roughness: 0.78,
+          emissiveIntensity: 0.14,
+          roughness: 0.65,
           metalness: 0.04
         })
       : getSharedStandardMat('door_stairs_locked', {
@@ -806,6 +907,13 @@ export function applyDoorVisualState(doorGroup, isOpen, immediate = false) {
           roughness: 0.84,
           metalness: 0.04
         });
+  }
+
+  if (guide) {
+    guide.visible = open;
+    if (immediate || !open) {
+      guide.position.y = DOOR_GUIDE_BASE_Y;
+    }
   }
 }
 
@@ -853,9 +961,9 @@ export function createPressureBlockMesh(wallHex = 0x9ea8b4) {
 
 /* ============================================================================
  * 5. 128x128 高精細フルカラー・パワーアップパネル全8種 ＆ 隠れボーナス6種メッシュ工場（各2メッシュ軽量）
- *    - 通常永続3種（火力/爆弾/スピード）：立体黄金ベベル台座＋128x128フルカラーアイコン
- *    - 通常一時5種（リモコン/壁通過/爆弾通過/耐火/無敵）：水色発光リム台座＋128x128フルカラーアイコン
- *    - シークレットボーナス6種：純白パール地128x128フルカラー＋発光リム（0.1秒識別差別化）
+ *    - 通常永続3種（火力/爆弾/スピード）：立体黄金ベベル台座＋128x128フルカラーアイコン（上面 0.78u）
+ *    - 通常一時5種（リモコン/壁通過/爆弾通過/耐火/無敵）：水色発光リム台座＋128x128フルカラーアイコン（上面 0.78u）
+ *    - シークレットボーナス6種：濃紺星屑地128x128フルカラー＋発光リム（上面 0.78u・0.1秒識別差別化）
  * ========================================================================== */
 
 /**
@@ -873,8 +981,8 @@ export function createItemMesh(itemType = ITEM_TYPES.FIRE) {
   icon.name = 'item-icon';
   icon.position.y = 0.08;
 
-  // 1) 正方形立体ベベル台座（1メッシュ：永続＝黄金枠 / 一時＝シアン発光枠）
-  const baseGeo = getSharedBoxGeo(0.80, 0.14, 0.80);
+  // 1) 正方形立体ベベル台座（1メッシュ：0.84u・永続＝黄金枠 / 一時＝シアン発光枠）
+  const baseGeo = getSharedBoxGeo(0.84, 0.14, 0.84);
   const baseMat = isPersistent
     ? getSharedStandardMat('item_classic_rim_gold', {
         color: 0xd97706,
@@ -897,9 +1005,9 @@ export function createItemMesh(itemType = ITEM_TYPES.FIRE) {
   baseMesh.receiveShadow = true;
   icon.add(baseMesh);
 
-  // 2) 上面専用 128x128 高精細フルカラープレーン（1メッシュ：rotateX(-PI/2) で見下ろし100%正立）
-  const faceGeo = getSharedGeometry('item_classic_face_plane', () => {
-    const g = new THREE.PlaneGeometry(0.72, 0.72);
+  // 2) 上面専用 128x128 高精細フルカラープレーン（1メッシュ：0.78u・rotateX(-PI/2) で見下ろし100%正立）
+  const faceGeo = getSharedGeometry('item_classic_face_plane_78', () => {
+    const g = new THREE.PlaneGeometry(0.78, 0.78);
     g.rotateX(-Math.PI / 2);
     return g;
   });
@@ -918,7 +1026,7 @@ export function createItemMesh(itemType = ITEM_TYPES.FIRE) {
 }
 
 /**
- * 初代オマージュ：ソロ通常面限定シークレットボーナス6種の3Dパネルを生成（白パール地128x128高精細フルカラー＋発光リム・2メッシュ軽量）
+ * 初代オマージュ：ソロ通常面限定シークレットボーナス6種の3Dパネルを生成（濃紺星屑地128x128高精細フルカラー＋発光リム・2メッシュ軽量）
  * @param {string} [secretType=SECRET_TYPES.B_MARK] SECRET_TYPES のいずれか
  * @returns {THREE.Group}
  */
@@ -933,7 +1041,7 @@ export function createSecretBonusMesh(secretType = SECRET_TYPES.B_MARK) {
   icon.name = 'secret-icon';
   icon.position.y = 0.08;
 
-  // 1) 発光レア台座リム（1メッシュ：通常パネルよりわずかに大きく華やかに発光）
+  // 1) 発光レア台座リム（1メッシュ：0.84u・華やかに発光）
   const baseGeo = getSharedBoxGeo(0.84, 0.14, 0.84);
   const baseMat = getSharedStandardMat(`secret_rim_${safeType}`, {
     color: meta.accentHex,
@@ -949,9 +1057,9 @@ export function createSecretBonusMesh(secretType = SECRET_TYPES.B_MARK) {
   baseMesh.receiveShadow = true;
   icon.add(baseMesh);
 
-  // 2) 上面専用 白パール地 128x128 高精細フルカラープレーン（1メッシュ：57度見下ろし100%正立）
-  const faceGeo = getSharedGeometry('secret_face_plane', () => {
-    const g = new THREE.PlaneGeometry(0.74, 0.74);
+  // 2) 上面専用 128x128 高精細フルカラープレーン（1メッシュ：0.78u・64°見下ろし100%正立）
+  const faceGeo = getSharedGeometry('secret_face_plane_78', () => {
+    const g = new THREE.PlaneGeometry(0.78, 0.78);
     g.rotateX(-Math.PI / 2);
     return g;
   });

@@ -1,10 +1,10 @@
 /**
  * world_fx.js
- * @version v1.0 (Stage Dynamic Visuals, Brick Crumble, 2-Beat Enemy Death, Hinged Door Anim, Sudden-Death Pressure, Secret Bonus 3D & Multi Drop - Refactor Phase RF7)
+ * @version v1.1 (Plan C Door 0.18s Slide-Retract Hide/Restore, Gold Guide Arrow Bobbing y=0.68..0.80 & Subtle Rising Gold Sparkles - Phase S7)
  * @changes
- *   - world.js (v2.5) から短期演出＆動的ギミック管理一式（ソフトレンガひび割れ崩壊 0.24s・敵やられ2拍子演出 0.14s+0.24s・案B2木製ドア奥側ヒンジ開閉＆階段ブレス更新・マルチサドンデス赤警告枠＆プレッシャーブロック落下・シークレットボーナス3D表示管理・マルチ敗者アイテムドロップ・リモコンターゲットリング＆プレイヤーオーラ更新）を独立モジュールへ新規分離
- *   - world.js への逆依存（循環参照）を完全に回避するため、起動時に1回だけ参照を束縛する bindWorldFxContext() と、clearStageWorld() から呼ばれる clearStageFx()、および WebGL コンテキスト復帰時のシークレット＆スパークルタイマーを整合する restoreSecretBonusAfterContextRestore() を実装
- *   - オーラマテリアル取得先を Phase RF5 で分離済みの ./actor_meshes.js?v=1（getAuraMaterial）へ片方向接続（完全 DAG・循環参照 0 件・挙動および数値パラメータは world.js v2.5 のまま 100% 維持）
+ *   - updateStageVisuals() の出口の扉更新を案C（完全収納＋100%地下階段モード）へ刷新：開錠時はドア板（door-leaf-pivot）を 0.18s かけて奥側へ滑らかにスライド縮小し完了後に visible = false で完全非表示化、ドア誤爆による再封印時は奥からスライド復帰させてピタッと閉鎖
+ *   - 開錠中のみ黒縁取り黄金 ▼ ガイド（door-guide）を北マス干渉ゼロ範囲（y = 0.68..0.80）で静かに上下ボビングさせ、階段口から控えめな黄金の光の粒（0xfef08a）が一定間隔で昇る演出を追加（clearStageFx() でタイマーも冪等リセット）
+ *   - 上記出口の扉アニメーション更新およびヘッダー来歴以外のコンテキスト注入・レンガひび割れ崩壊・敵やられ2拍子・マルチサドンデス警告枠＆プレッシャーブロック・シークレット3D管理・マルチ敗者ドロップ・アイテムボビング・リモコンリング・オーラ更新は v1.0 のまま 100% 維持
  *
  * @history
  *   - v1.0 (Refactor Phase RF7): world.js (v2.5) の2分割リファクタリング第1弾として、動的ビジュアル演出・サドンデスギミック・シークレット3D管理・マルチ敗者ドロップを分離
@@ -83,13 +83,17 @@ export function bindWorldFxContext(ctx = {}) {
   if (typeof ctx.spawnItemEntity === 'function') fxCtx.spawnItemEntity = ctx.spawnItemEntity;
 }
 
-/** 短期演出＆サドンデス プレッシャーブロック管理定数・ステート（clearStageFx() で全冪等クリア） */
+/** 短期演出＆サドンデス プレッシャーブロック・案C扉アニメ管理定数・ステート（clearStageFx() で全冪等クリア） */
 const BRICK_CRUMBLE_DURATION_SEC = 0.24;
 const ENEMY_DEATH_SHOCK_SEC = 0.14;
 const ENEMY_DEATH_SPIN_SEC = 0.24;
 const ENEMY_DEATH_DURATION_SEC = ENEMY_DEATH_SHOCK_SEC + ENEMY_DEATH_SPIN_SEC;
 const PRESSURE_DROP_START_Y = 6.5;
 const PRESSURE_DROP_DURATION_SEC = 0.18;
+const DOOR_SLIDE_DURATION_SEC = 0.18;
+const DOOR_GUIDE_BASE_Y = 0.74;
+const DOOR_GUIDE_BOB_AMP = 0.06;
+const DOOR_SPARKLE_INTERVAL_SEC = 0.42;
 
 const crumblingBricks = [];            // { mesh, x, z, life, maxLife }
 const dyingEnemyAnims = [];            // { mesh, startX, startY, startZ, baseScale, elapsed, maxLife }
@@ -97,8 +101,9 @@ const pressureWarningsMap = new Map(); // cellIdx -> THREE.Mesh
 const pressureBlocksMap = new Map();   // cellIdx -> THREE.Group
 const fallingPressureBlocks = [];      // { mesh, x, z, elapsed, duration, wallHex }
 
-/** シークレットボーナス定期スパークル演出タイマー（clearStageFx() でリセット） */
+/** シークレットボーナス＆開錠済み扉の定期スパークル演出タイマー（clearStageFx() でリセット） */
 let secretSparkleTimer = 0;
+let doorSparkleTimer = 0;
 
 /** マルチ敗者ドロップ用の近傍空きセル探索オフセット（距離順・ゼロアロケーション） */
 const _dropSearchOffsets = Object.freeze([
@@ -181,12 +186,13 @@ export function clearStageFx() {
   }
   dyingEnemyAnims.length = 0;
 
-  // 3) シークレットボーナス3Dメッシュ参照の確実解放
+  // 3) シークレットボーナス3Dメッシュ参照＆スパークルタイマーの確実解放
   if (stageRuntime.secret && stageRuntime.secret.mesh) {
     removeMeshSafe(stageRuntime.secret.mesh);
     stageRuntime.secret.mesh = null;
   }
   secretSparkleTimer = 0;
+  doorSparkleTimer = 0;
 
   // 4) サドンデス プレッシャーブロック予告＆落下ブロックの確実解放
   pressureWarningsMap.forEach((mesh) => {
@@ -518,8 +524,8 @@ export function dropDefeatedPlayerItems(victimSlot) {
  * ========================================================================== */
 
 /**
- * 扉ヒンジ開閉アニメ（案B2）・正面固定アイテム＆シークレットパネルボビング・ソフトレンガひび割れ崩壊・
- * 敵やられ2拍子（0.14s驚き→0.24sスピン）消滅・プレッシャーブロック予告＆落下・
+ * 扉ドア板 0.18s 奥側スライド収納＆黄金 ▼ ガイド（案C）・正面固定アイテム＆シークレットパネルボビング・
+ * ソフトレンガひび割れ崩壊・敵やられ2拍子（0.14s驚き→0.24sスピン）消滅・プレッシャーブロック予告＆落下・
  * リモコンターゲットリング・プレイヤー発光オーラを秒ベースで滑らかに更新する
  * @param {number} dt 秒
  * @param {number} simTimeSec 仮想時計（秒）
@@ -531,31 +537,67 @@ export function updateStageVisuals(dt, simTimeSec) {
   const safeDt = clamp(safeFinite(dt, 0), 0, 0.05);
   const t = safeFinite(simTimeSec, 0);
 
-  // 1) 出口の扉（案B2）：奥側ヒンジの滑らか開閉アニメ（約 0.22s・ドア誤爆再封印時も自動閉鎖）＆開錠時の極控えめ暖色ブレス
+  // 1) 出口の扉（案C）：ドア板の 0.18s 奥側スライド収納→完全非表示／再封印時スライド復帰・黄金 ▼ ガイドボビング・控えめ光の粒
   if (world3D.doorMesh && world3D.doorMesh.visible) {
-    const refs = world3D.doorMesh.userData && world3D.doorMesh.userData.doorRefs;
+    const ud = world3D.doorMesh.userData || (world3D.doorMesh.userData = {});
+    const refs = ud.doorRefs;
     const leafPivot = (refs && refs.leafPivot) || world3D.doorMesh.getObjectByName('door-leaf-pivot');
-    const targetAngle = Number.isFinite(world3D.doorMesh.userData && world3D.doorMesh.userData.targetOpenAngle)
-      ? world3D.doorMesh.userData.targetOpenAngle
-      : (stageRuntime.door.open ? -1.18 : 0);
+    const stairs = (refs && refs.stairs) || world3D.doorMesh.getObjectByName('door-stairs');
+    const guide = (refs && refs.guide) || world3D.doorMesh.getObjectByName('door-guide');
+
+    const isOpen = Boolean(stageRuntime.door.open);
+    const targetProg = Number.isFinite(ud.targetOpenProgress)
+      ? ud.targetOpenProgress
+      : (isOpen ? 1 : 0);
+    let curProg = Number.isFinite(ud.openProgress) ? ud.openProgress : targetProg;
+
+    const slideStep = safeDt / DOOR_SLIDE_DURATION_SEC;
+    if (curProg < targetProg) {
+      curProg = Math.min(targetProg, curProg + slideStep);
+    } else if (curProg > targetProg) {
+      curProg = Math.max(targetProg, curProg - slideStep);
+    }
+    ud.openProgress = curProg;
 
     if (leafPivot) {
-      const diff = targetAngle - leafPivot.rotation.x;
-      if (Math.abs(diff) > 0.002) {
-        const k = 1 - Math.exp(-16.0 * safeDt);
-        leafPivot.rotation.x += diff * k;
+      leafPivot.rotation.x = 0;
+      if (curProg >= 0.999 && targetProg >= 1) {
+        // 開錠完了：ドア板を完全非表示にして視覚ノイズ 0%・100% 地下階段を露出
+        leafPivot.visible = false;
+        leafPivot.scale.set(1, 1, 0.01);
       } else {
-        leafPivot.rotation.x = targetAngle;
+        leafPivot.visible = true;
+        const eased = curProg * curProg * (3 - 2 * curProg);
+        const scaleZ = Math.max(0.01, 1.0 - eased);
+        leafPivot.scale.set(1, 1, scaleZ);
       }
     }
 
-    const stairs = (refs && refs.stairs) || world3D.doorMesh.getObjectByName('door-stairs');
     if (stairs && stairs.material && 'emissiveIntensity' in stairs.material) {
-      if (stageRuntime.door.open) {
-        stairs.material.emissiveIntensity = 0.11 + Math.sin(t * 3.2) * 0.04;
+      if (isOpen) {
+        stairs.material.emissiveIntensity = 0.14 + Math.sin(t * 3.4) * 0.04;
       } else if (stairs.material.emissiveIntensity !== 0) {
         stairs.material.emissiveIntensity = 0;
       }
+    }
+
+    if (guide) {
+      guide.visible = isOpen;
+      if (isOpen) {
+        guide.position.y = DOOR_GUIDE_BASE_Y + Math.sin(t * 5.2) * DOOR_GUIDE_BOB_AMP;
+      }
+    }
+
+    if (isOpen) {
+      doorSparkleTimer -= safeDt;
+      if (doorSparkleTimer <= 0) {
+        doorSparkleTimer = DOOR_SPARKLE_INTERVAL_SEC;
+        const dx = safeFinite(world3D.doorMesh.position.x, 0) + (Math.random() - 0.5) * 0.44;
+        const dz = safeFinite(world3D.doorMesh.position.z, 0) + (Math.random() - 0.5) * 0.44;
+        emitParticles(dx, 0.18, dz, 0xfef08a, 1, 1.6);
+      }
+    } else {
+      doorSparkleTimer = 0;
     }
   }
 

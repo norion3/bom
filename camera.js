@@ -1,15 +1,18 @@
 /**
  * camera.js
- * @version v2.2 (57-Deg Elevation & 0.68u Hard-Wall Framing Tuning for Zero-Clip Fit - Phase C5)
+ * @version v2.3 (Telephoto Miniature Camera FOV 24deg & 64deg Framing, 95% Width Fit & Zoom Distance Alignment - Phase S2)
  * @changes
- *   - constants.js (v2.2) の新カメラ仰角（CAMERA_ELEVATION_DEG = 57）および world.js (v2.3) の新ハード壁高さ（0.68u）に合わせて、WALL_TOP_Y を 0.84 → 0.68、BOARD_EDGE_EXTRA を 0.22 → 0.08、PLAYABLE_PAD_SIDE_PX を 4 → 2 へ最適化し、全機種手前外壁見切れ 0.0px を維持しつつ盤面とロボット表示を拡大
- *   - 上記3定数およびヘッダー来歴以外の5回反復3D透視ソルバー・スロット不変ローカル自機追従・演出ズーム・シェイク減衰・getVisibleZBounds・projectWorldToScreen は v2.1 のまま 100% 維持
+ *   - constants.js (v2.5) の望遠箱庭カメラ仕様（CAMERA_FOV = 24、CAMERA_ELEVATION_DEG = 64）に合わせて、getCameraFraming() の距離クランプ上限を 56.0 → 120.0 へ拡張し、左右余白と右下ボタン干渉を両立する横幅 95% フィット（HORIZONTAL_FIT_RATIO = 0.95）を適用
+ *   - 望遠化（tan(19.5°)/tan(12°) ≒ 1.666倍）による演出ズーム時のドアップ見切れを防ぐため、クリア／ボーナス／ED クローズアップ距離を clamp(baseDist * 0.36, 13.5, 22.5)、ミス／ゲームオーバー距離を clamp(baseDist * 0.38, 14.2, 23.5) へ光学整合
+ *   - 望遠カメラ距離（約 54〜64u）での盤面霧没を防止するため、snapCameraToStage() および updateCamera() のフォグ距離・遠クリップ面下限を fog.near >= 110 / fog.far >= 190 / camera.far >= 220 へ整合
+ *   - 上記望遠箱庭カメラ整合およびヘッダー来歴以外の5回反復3D透視ソルバー・スロット不変ローカル自機追従・シェイク減衰・getVisibleZBounds・projectWorldToScreen は v2.2 のまま 100% 維持
  *
  * @history
+ *   - v2.2 (Phase C5): 57度仰角および 0.68u ハード壁高さに合わせて WALL_TOP_Y: 0.84 → 0.68、BOARD_EDGE_EXTRA: 0.22 → 0.08、PLAYABLE_PAD_SIDE_PX: 4 → 2 へ最適化
  *   - v2.1 (Phase V4): 循環参照ゼロの resolveLocalPlayer() を追加し、縦スクロール追従対象およびクリア／ミス演出ズーム対象を Slot 0 固定から p.isLocal 基準のスロット不変ローカル自機へ修正
  *   - v2.0 (Phase 9): 縦型スクロールボンバーマン用 68度下端基準5回反復3D透視ソルバー・上方向先行注視縦スクロール追従・演出ズーム・getVisibleZBounds・ゼロアロケーション3D→2D投影を実装
  *
- * Tier 2 機構モジュール：57度縦スクロール自動フィットカメラワーク・演出ズーム制御・3D→2D投影ユーティリティ
+ * Tier 2 機構モジュール：64度望遠箱庭・縦スクロール自動フィットカメラワーク・演出ズーム制御・3D→2D投影ユーティリティ
  */
 
 import {
@@ -38,7 +41,7 @@ import { world3D } from './world.js?v=1';
  * 1. カメラ定数・内部ステート・事前確保ワークバッファ（GCスパイク根絶）
  * ========================================================================== */
 
-/** 仰角（CAMERA_ELEVATION_DEG = 57度）の三角関数キャッシュ（通常プレイ用） */
+/** 仰角（CAMERA_ELEVATION_DEG = 64度）の三角関数キャッシュ（通常プレイ用） */
 const ELEV_RAD = THREE.MathUtils.degToRad(CAMERA_ELEVATION_DEG);
 const SIN_ELEV = Math.sin(ELEV_RAD);
 const COS_ELEV = Math.cos(ELEV_RAD);
@@ -50,6 +53,11 @@ const FAIL_ELEV_RAD = THREE.MathUtils.degToRad(48);
 /** 盤面3D境界の物理基準値（外周壁 0.68u ＋ 最小土台縁込み） */
 const BOARD_EDGE_EXTRA = 0.08;
 const WALL_TOP_Y = 0.68;
+
+/** 望遠箱庭カメラ用の横幅フィット上限（95%：左右2.5%ずつの清潔な余白＆右下ボタン干渉抑制）＆ 距離クランプ上限 */
+const HORIZONTAL_FIT_RATIO = 0.95;
+const CAMERA_MIN_DIST = 12.0;
+const CAMERA_MAX_DIST = 120.0;
 
 /** 実測可視バンド内の基本余白（CSS px） */
 const PLAYABLE_PAD_TOP_PX = 8;
@@ -67,7 +75,7 @@ const camState = {
 
 /** getCameraFraming() 用再利用出力オブジェクト（毎フレーム生成ゼロ） */
 const framingResult = {
-  distance: 28.0,
+  distance: 58.0,
   lookZMin: -2.0,
   lookZMax: 5.0,
   centerShiftZ: 0.0,
@@ -147,13 +155,13 @@ function projectEdgeNdcX(wx, wy, deltaZ, dist, tanHalfFov, aspect) {
 }
 
 /* ============================================================================
- * 2. 完全機種非依存・仰角57度 下端基準5回反復3D透視フレーミング計算
+ * 2. 完全機種非依存・仰角64度望遠 下端基準5回反復3D透視フレーミング計算
  * ========================================================================== */
 
 /**
  * 実測画面サイズ・上部HUD下端（topOccPx）・下部操作部上端（botOccPx）および
  * 現在盤面（cols × rows）から、最もカメラに近い可視帯下端で盤面11マス横幅が
- * 見切れ 0px で収まるカメラ距離と、上下端見切れゼロの縦スクロール可動域を算出
+ * 横幅95%フィット・見切れ 0px で収まるカメラ距離と、上下端見切れゼロの縦スクロール可動域を算出
  * @returns {typeof framingResult}
  */
 export function getCameraFraming() {
@@ -201,19 +209,19 @@ export function getCameraFraming() {
   const vFovRad = THREE.MathUtils.degToRad(fovDeg);
   const tanHalfFov = Math.max(0.05, Math.tan(vFovRad * 0.5));
 
-  // 実プレイ可視バンドの目標 NDC 範囲
+  // 実プレイ可視バンドの目標 NDC 範囲（横幅 95% フィットで清潔な左右余白を確保）
   const playableTop = clamp(topOcc + PLAYABLE_PAD_TOP_PX, 0, vh * 0.46);
   const playableBot = clamp(vh - botOcc - PLAYABLE_PAD_BOT_PX, vh * 0.54, vh);
   const ndcTopTarget = 1.0 - 2.0 * (playableTop / vh);
   const ndcBotTarget = 1.0 - 2.0 * (playableBot / vh);
   const ndcMidV = 0.5 * (ndcTopTarget + ndcBotTarget);
-  const ndcHalfH = Math.max(0.5, 1.0 - 2.0 * (PLAYABLE_PAD_SIDE_PX / vw));
+  const ndcHalfH = Math.max(0.5, Math.min(HORIZONTAL_FIT_RATIO, 1.0 - 2.0 * (PLAYABLE_PAD_SIDE_PX / vw)));
 
   const boardHalfW = cols * TILE_SIZE * 0.5 + BOARD_EDGE_EXTRA;
   const boardHalfD = rows * TILE_SIZE * 0.5 + BOARD_EDGE_EXTRA;
 
-  // 初期推定カメラ距離（横幅基準）
-  let dist = clamp(boardHalfW / (ndcHalfH * tanHalfFov * aspect) + 3.0, 12.0, 56.0);
+  // 初期推定カメラ距離（横幅基準・望遠クランプ上限 120.0）
+  let dist = clamp(boardHalfW / (ndcHalfH * tanHalfFov * aspect) + 3.0, CAMERA_MIN_DIST, CAMERA_MAX_DIST);
 
   // 下端基準5回反復収束：最も手前の壁上端（y = WALL_TOP_Y, ndcY = ndcBotTarget）での横幅を厳密収容
   for (let iter = 0; iter < 5; iter++) {
@@ -221,7 +229,7 @@ export function getCameraFraming() {
     const ndcRightAtBot = projectEdgeNdcX(boardHalfW, WALL_TOP_Y, deltaBotWall, dist, tanHalfFov, aspect);
     const scaleReq = ndcRightAtBot / ndcHalfH;
     if (Math.abs(scaleReq - 1.0) > 0.0002) {
-      dist = clamp(dist * scaleReq, 12.0, 56.0);
+      dist = clamp(dist * scaleReq, CAMERA_MIN_DIST, CAMERA_MAX_DIST);
     }
   }
 
@@ -263,7 +271,6 @@ export function getCameraFraming() {
 
 /**
  * 現在のカメラ注視点におけるプレイ可視領域の Z 範囲をゼロアロケーションで返す
- * （dom_ui.js の上下オフスクリーン方向マーカー判定用）
  * @param {{zMin: number, zMax: number, lookZ: number}} [outObj]
  * @returns {{zMin: number, zMax: number, lookZ: number}}
  */
@@ -314,10 +321,10 @@ export function snapCameraToStage() {
   camera.lookAt(camState.lookX, camState.lookY, camState.lookZ);
 
   if (world3D.scene && world3D.scene.fog) {
-    world3D.scene.fog.near = dist + 14;
-    world3D.scene.fog.far = dist + 60;
+    world3D.scene.fog.near = Math.max(110, dist + 30);
+    world3D.scene.fog.far = Math.max(190, dist + 100);
   }
-  const desiredFar = Math.max(120, dist + 90);
+  const desiredFar = Math.max(220, dist + 120);
   if (Math.abs(camera.far - desiredFar) > 1) {
     camera.far = desiredFar;
     camera.updateProjectionMatrix();
@@ -340,12 +347,12 @@ export function updateCamera(dt) {
   const framing = getCameraFraming();
   const baseDist = framing.distance;
 
-  // カメラ距離に応じて霧と描画遠クリップ面を自動最適化
+  // 望遠カメラ距離に応じて霧と描画遠クリップ面を自動最適化（プレイ盤面の霧かぶり 0%）
   if (world3D.scene && world3D.scene.fog) {
-    world3D.scene.fog.near = baseDist + 14;
-    world3D.scene.fog.far = baseDist + 60;
+    world3D.scene.fog.near = Math.max(110, baseDist + 30);
+    world3D.scene.fog.far = Math.max(190, baseDist + 100);
   }
-  const desiredFar = Math.max(120, baseDist + 90);
+  const desiredFar = Math.max(220, baseDist + 120);
   if (Math.abs(camera.far - desiredFar) > 1) {
     camera.far = desiredFar;
     camera.updateProjectionMatrix();
@@ -364,13 +371,13 @@ export function updateCamera(dt) {
   const phase = gameState.phase;
 
   // --------------------------------------------------------------------------
-  // A) ステージクリア ／ ボーナス終了 ／ 50面エンディング演出クローズアップ
+  // A) ステージクリア ／ ボーナス終了 ／ 50面エンディング演出クローズアップ（FOV 24度整合）
   // --------------------------------------------------------------------------
   if (phase === 'stage_clear' || phase === 'bonus_clear' || phase === 'ending') {
     const lp = resolveLocalPlayer();
     const px = clamp(safeFinite(lp.x, 0), -3.8, 3.8);
     const pz = safeFinite(lp.z, 0);
-    const zoomDist = clamp(baseDist * 0.42, 8.2, 13.5);
+    const zoomDist = clamp(baseDist * 0.36, 13.5, 22.5);
     const desiredCamX = px;
     const desiredCamY = zoomDist * Math.sin(CLEAR_ELEV_RAD) + 0.5;
     const desiredCamZ = pz + zoomDist * Math.cos(CLEAR_ELEV_RAD);
@@ -394,13 +401,13 @@ export function updateCamera(dt) {
   }
 
   // --------------------------------------------------------------------------
-  // B) ミス ／ ゲームオーバー演出クローズアップ
+  // B) ミス ／ ゲームオーバー演出クローズアップ（FOV 24度整合）
   // --------------------------------------------------------------------------
   if (phase === 'miss' || phase === 'gameover') {
     const lp = resolveLocalPlayer();
     const px = clamp(safeFinite(lp.x, 0), -4.0, 4.0);
     const pz = safeFinite(lp.z, 0);
-    const failDist = clamp(baseDist * 0.44, 8.6, 14.0);
+    const failDist = clamp(baseDist * 0.38, 14.2, 23.5);
     const desiredCamX = px;
     const desiredCamY = failDist * Math.sin(FAIL_ELEV_RAD) + 0.4;
     const desiredCamZ = pz + failDist * Math.cos(FAIL_ELEV_RAD);
@@ -424,7 +431,7 @@ export function updateCamera(dt) {
   }
 
   // --------------------------------------------------------------------------
-  // C) 通常プレイ ／ タイトル待機（57度見下ろし・縦スクロール滑らか追従・横ブレ 0）
+  // C) 通常プレイ ／ タイトル待機（64度望遠見下ろし・縦スクロール滑らか追従・横ブレ 0）
   // --------------------------------------------------------------------------
   const targetLookZ = computeGameplayTargetLookZ(framing);
   const targetCamY = baseDist * SIN_ELEV;

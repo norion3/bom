@@ -1,9 +1,9 @@
 /**
  * textures.js
- * @version v1.0 (Three.js Single Entry, Shared Texture Cache & Terrain/Door/Warning Procedural Textures - Refactor Phase RF3)
+ * @version v1.1 (128x128 High-Contrast Open Exit Underground Stairs Texture for Plan C - Phase S4)
  * @changes
- *   - materials.js (v2.6) から Three.js 単一エントリ（THREE）、共有プロシージャル CanvasTexture キャッシュ＆保護集合（sharedTexturesSet / getSharedTexture / markSharedTexturesForRestore）、および共通描画ヘルパー（hexToCssShaded / createProceduralCanvasTexture）を独立モジュールへ新規分離
- *   - 地形・扉・階段・サドンデス警告枠の共有プロシージャルテクスチャ5種（getHardWallTexture / getSoftBrickTexture / getClassicDoorTexture / getClassicDoorStairsTexture / getPressureWarningTexture）を materials.js (v2.6) から 1 ピクセルも改変せず完全抽出（純粋構造リファクタリング）
+ *   - 案C（開錠時にドア板を完全収納し1マス全面をくっきり地下階段へ切替える仕様）専用の 128x128 高コントラスト地下階段テクスチャ getClassicDoorOpenStairsTexture() を export 追加（上端25%の漆黒地下入口・手前から奥へ明度を落とした5段ステップ［クリーム白→淡ゴールド→暖灰→濃灰］・太め4px濃黒段差ライン・明るい左右石壁エッジ＆ゴールド外枠・SRGBColorSpace・異方性フィルタ4x・sharedTexturesSet保護）
+ *   - 上記 getClassicDoorOpenStairsTexture() 追加およびヘッダー来歴以外の Three.js 単一エントリ・共有テクスチャ保護キャッシュ・共通描画ヘルパー・既存5種テクスチャ（ハード壁・元祖シンプル3段レンガ・赤茶6パネル木製ドア・通常階段・赤警告枠）は v1.0 のまま 100% 維持
  *
  * @history
  *   - v1.0 (Refactor Phase RF3): materials.js (v2.6) の4分割リファクタリング第1弾として、Three.js 単一基点・テクスチャ共有キャッシュ・地形/扉/階段/警告枠テクスチャを分離
@@ -349,6 +349,94 @@ export function getClassicDoorStairsTexture() {
       ctx.lineWidth = 3;
       ctx.strokeRect(1.5, 1.5, s - 3, s - 3);
     }, false)
+  );
+}
+
+/**
+ * 案C開錠専用：128x128 高コントラスト地下階段テクスチャ生成（SRGBColorSpace・異方性フィルタ 4x）
+ * - 実機 32x32px 縮小サイズでも「下へ降りる地下階段」と 0.1 秒で判別できる超高コントラスト仕様
+ * - 上端 25% の漆黒地下入口 ＋ 手前から奥へ明度を落としたくっきり5段ステップ ＋ 4px濃黒段差ライン ＋ 明るい左右石壁＆ゴールド外枠
+ * @returns {THREE.CanvasTexture}
+ */
+export function getClassicDoorOpenStairsTexture() {
+  return getSharedTexture('tex_classic_door_open_stairs_128', () =>
+    createProceduralCanvasTexture(128, (ctx, s) => {
+      // 1) 深い地下空間ベース（漆黒）
+      ctx.fillStyle = '#090705';
+      ctx.fillRect(0, 0, s, s);
+
+      // 2) 左右の明るい石造り側壁エッジ（緑床・白レンガの中で降り口をくっきり縁取り）
+      const wallW = 12;
+      const innerL = 6 + wallW;
+      const innerR = s - 6 - wallW;
+      const innerW = innerR - innerL;
+
+      ctx.fillStyle = '#857d75';
+      ctx.fillRect(6, 6, wallW, s - 12);
+      ctx.fillRect(innerR, 6, wallW, s - 12);
+
+      // 石壁の内側縁ハイライト（階段の両脇を明るく強調）
+      ctx.fillStyle = '#fef3c7';
+      ctx.fillRect(innerL - 3, 6, 3, s - 12);
+      ctx.fillRect(innerR, 6, 3, s - 12);
+
+      // 石壁の水平ブロック目地（クラシック石造り表現）
+      ctx.fillStyle = '#292524';
+      for (let sy = 26; sy < s - 10; sy += 22) {
+        ctx.fillRect(6, sy, wallW - 3, 2);
+        ctx.fillRect(innerR + 3, sy, wallW - 3, 2);
+      }
+
+      // 3) 最奥（上端 25%：y = 6..32）漆黒の地下入口空間
+      const startY = 32;
+      ctx.fillStyle = '#090705';
+      ctx.fillRect(innerL, 6, innerW, startY - 6);
+
+      // 4) くっきり5段のクラシック石階段（上＝奥ほど暗く、下＝手前ほど明るくクリーム白〜黄金へ）
+      //    配列は [最奥5段目(上) .. 最手前1段目(下)] の順
+      const stepFills = ['#635c55', '#968c7f', '#d1c2a3', '#f6dc93', '#fffbeb'];
+      const stepHighlights = ['#8f867c', '#c7bcb0', '#efe4cc', '#fef3c7', '#ffffff'];
+      const stepCount = stepFills.length;
+      const stepH = 18; // 5段 × 18px = 90px (y: 32..122)
+
+      for (let i = 0; i < stepCount; i++) {
+        const y = startY + i * stepH;
+
+        // 上側 4px の太め濃黒段差ライン（蹴上げ影：32px 縮小時の縞視認性を最大化）
+        ctx.fillStyle = '#090705';
+        ctx.fillRect(innerL, y, innerW, 4);
+
+        // 踏み面本体（14px）
+        ctx.fillStyle = stepFills[i];
+        ctx.fillRect(innerL, y + 4, innerW, stepH - 4);
+
+        // 踏み面エッジの明るいハイライト（3px）
+        ctx.fillStyle = stepHighlights[i];
+        ctx.fillRect(innerL, y + 4, innerW, 3);
+      }
+
+      // 階段両脇の縦方向アンビエント影（床下へ掘り込まれた立体感）
+      ctx.fillStyle = 'rgba(9, 7, 5, 0.34)';
+      ctx.fillRect(innerL, startY, 4, s - 6 - startY);
+      ctx.fillRect(innerR - 4, startY, 4, s - 6 - startY);
+
+      // 5) 外周の明るいゴールド枠＋最外周濃黒締め
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(4, 4, s - 8, s - 8);
+
+      ctx.strokeStyle = '#fef9c3';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(3, s - 3);
+      ctx.lineTo(3, 3);
+      ctx.lineTo(s - 3, 3);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#1c140d';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(1, 1, s - 2, s - 2);
+    }, false, 4)
   );
 }
 

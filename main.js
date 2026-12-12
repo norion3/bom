@@ -1,13 +1,13 @@
 /**
  * main.js
- * @version v2.4 (Wiring to multi_match.js for Host CPU Bots & Multi Match Callbacks - Refactor Phase RF13)
+ * @version v2.5 (Debug Design Gallery 60fps Pause-Render Hook & Immediate Main-Scene Restore Callback - Phase S9)
  * @changes
- *   - Phase RF11 で一元集約した ./multi_match.js?v=1 から registerMultiMatchCallbacks / checkMultiMatchEnd / updateMultiCpuBots をインポートし、./entity.js?v=1 のインポートを updateAllEntities のみへ整理
- *   - runPhysicsSubStep() で updatePlayer(subDtSec) の直後に updateMultiCpuBots(subDtSec) を実行するよう結線し、ホスト観戦中のCPU継続稼働および1フレーム内の物理処理順序を現行と 100% 完全一致で維持
- *   - bootApplication() のマルチ決着コールバック登録呼び出しを registerEntityCallbacks() から registerMultiMatchCallbacks() へ切替
- *   - 上記構造リファクタリング以外のソロ全50面・ボーナス面・2周目ループ・マルチ180秒対戦・動的 debug_tools.js ロード・lobby_ui.js 連携・60fps描画アキュムレータ・WebGLコンテキストロスト非破壊復帰の全挙動は v2.3 のまま 100% 維持
+ *   - mainLoop() のデバッグ一時停止ブロック内へ、デザイン図鑑展開中のみ 60fps アキュムレータ（12.0ms）経由で debugToolsApi.renderGalleryFrame(galleryVisDt) を実行するフックを追加（本編物理・制限時間・BGM の完全一時停止は維持）
+ *   - loadDebugToolsIfEnabled() の initDebugTools() へ onRenderMainScene: renderScene を注入し、onResumeAfterClose および handleLayoutResize() で図鑑・デバッグパネル閉鎖時の本編キャンバス1フレーム即時復元（焼き付き完全防止）を保証
+ *   - 上記デザイン図鑑描画・復帰フックおよびヘッダー来歴以外のソロ全50面・ボーナス面・2周目ループ・マルチ180秒対戦・multi_match.js 結線・60fps描画アキュムレータ・WebGLコンテキストロスト非破壊復帰の全挙動は v2.4 のまま 100% 維持
  *
  * @history
+ *   - v2.4 (Refactor Phase RF13): multi_match.js から registerMultiMatchCallbacks / checkMultiMatchEnd / updateMultiCpuBots をインポートし、runPhysicsSubStep() で updatePlayer() 直後に updateMultiCpuBots() を実行するよう結線
  *   - v2.3 (Phase U8): 不要となった RadarHUD（./hud.js?v=1）および updateOffscreenIndicators（./dom_ui.js?v=1）の全呼び出し＆#btn-radar バインドを撤去し、ステージ開始バナーを見出し1行へ統一
  *   - v2.2 (Refactor Phase R5): デバッグコントローラーを debug_tools.js の完全絶対URL動的 import() へ分離し、ロビー・待機室UI参照を lobby_ui.js へ切り替えてスリム化
  *   - v2.1 (Phase 33): Stage B マルチプレイ統合結線（boot.js・NetworkManager・net_handlers.js・net_lobby_hooks.js・180秒マルチ対戦・リモート補間・1〜4位決着・ホスト再戦・Menu 4色＆チャット同期・window.UIController）を実装
@@ -749,10 +749,12 @@ function loadDebugToolsIfEnabled() {
           lastFrameWallMs = getNowMs();
           updateHUD(true);
           syncCurrentBgm();
+          renderScene();
         },
         onEnsurePlayingFromTitle: beginPlayFromTitle,
         onLaunchDebugStage: launchFromDebugSelection,
-        onSyncBgm: syncCurrentBgm
+        onSyncBgm: syncCurrentBgm,
+        onRenderMainScene: renderScene
       });
     })
     .catch((err) => {
@@ -799,9 +801,18 @@ function mainLoop(nowMs) {
   const deltaMs = Math.max(0, safeNow - lastFrameWallMs);
   lastFrameWallMs = safeNow;
 
-  // デバッグパネル展開中は物理・制限時間・余韻タイマー・アニメーション・BGM を完全一時停止
+  // デバッグパネル展開中は物理・制限時間・余韻タイマー・本編アニメーション・BGM を完全一時停止
+  // ※デザイン図鑑展開中のみ 60fps 上限アキュムレータ経由で図鑑3Dプレビューを描画する
   if (ENABLE_DEBUG_TOOLS && isDebugPanelOpen()) {
     sound.pauseBgm();
+    if (debugToolsApi && typeof debugToolsApi.renderGalleryFrame === 'function') {
+      renderAccumMs += deltaMs;
+      if (renderAccumMs >= RENDER_MIN_INTERVAL_MS) {
+        const galleryVisDt = clamp(renderAccumMs * 0.001, 0, 0.05);
+        renderAccumMs = 0;
+        debugToolsApi.renderGalleryFrame(galleryVisDt);
+      }
+    }
     return;
   }
 
@@ -954,6 +965,15 @@ function handleLayoutResize() {
         resetInputState();
       }
       if ((gameState.isResultSettled || isDebugPanelOpen()) && !gameState.isContextLost) {
+        if (
+          ENABLE_DEBUG_TOOLS &&
+          isDebugPanelOpen() &&
+          debugToolsApi &&
+          typeof debugToolsApi.renderGalleryFrame === 'function' &&
+          debugToolsApi.renderGalleryFrame(0.016)
+        ) {
+          return;
+        }
         updateCamera(0.016);
         renderScene();
       }
