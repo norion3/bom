@@ -1,14 +1,12 @@
 /**
  * stages.js
- * @version v2.2 (Authentic FC 50-Stage Enemy Roster, 11x35 3-Zone Spawn, 11x19 Bonus Arena, Multi 6-Enemy & Stage Secret Mapping - Phase F2)
+ * @version v2.3 (Classic Authentic Flat Light-Gray Soft Brick Theme Palette Alignment - Phase P2)
  * @changes
- *   - 全50面の STAGE_ENEMY_ROSTER を初代FC版公式データへ100%忠実是正（コンドリア⇔オバピー逆転解消・Stage 14 コンドリア7＋パース1・Stage 42〜49 パース5〜6体・Stage 50 ポンタン2体＋パース5体＋コンドリア2＋オバピー1）
- *   - ボーナス面を濃密無双用の 11x19 アリーナ（MULTI_GRID_ROWS）へ固定し、通常ソロ面（11x35）はソフトレンガ密度を 0.28〜0.44・扉上半分優先配置を row <= rows * 0.52 へ最適化
- *   - ソロ 11x35 通常面向けに「縦3ゾーン（上・中・下段）均等分散スポーン（プレイヤーからマンハッタン距離6以上優先）」を導入し、マルチ 11x19 の敵総数を 8体 → 6体（バロム2・オニール2・ダル1・ミンボー1）へ最適化
- *   - ステージ番号ごとのシークレットボーナス6種割当ヘルパー getStageSecretType(stageNum) および getStageDef() 内 secretType フィールドを追加
- *   - 上記以外の決定論的PRNG・座標変換・初代テーマカラー・209bit盤面圧縮/復元・buildPressureSpiralCells() は v2.1 のまま 100% 維持
+ *   - 全5テーマ（STAGE_THEMES）およびボーナス面（BONUS_THEME）のソフトブロック色 brickHex を真っ白系（0xdedad2 等）から元祖ボンバーマン準拠の落ち着いたクラシック・ライトグレー（0xc4c8ce / 0xc0c6cf / 0xc6c4be / 0xc3c4cc / 0xc5c3c7 / 0xc8ccd4）へ調整し、白飛びギラつきを抑えて4色ロボ・高精細アイテム・敵8種を引き立てる配色へ最適化
+ *   - 上記 brickHex およびヘッダー来歴以外の全50面公式敵編成・固定アイテム・ボーナス面 11x19 固定・11x35 縦3ゾーン分散スポーン・マルチ6体構成・シークレット割当・座標変換・209bit圧縮/復元・buildPressureSpiralCells() は v2.2 のまま 100% 維持
  *
  * @history
+ *   - v2.2 (Phase F2): 全50面 STAGE_ENEMY_ROSTER の初代FC公式データ100%忠実是正、ボーナス面 11x19 固定、ソロ 11x35 レンガ密度 0.28〜0.44＆扉上半分配置＆縦3ゾーン均等分散スポーン、マルチ6体最適化、getStageSecretType() を実装
  *   - v2.1 (Phase C2): 初代ボンバーマン忠実カラーテーマ刷新（深緑床・クール石柱・白灰レンガ）およびマルチ・サドンデス用決定論的螺旋座標配列ヘルパー buildPressureSpiralCells() を追加
  *   - v2.0 (Phase 2): 初代ボンバーマン忠実の全50面固定アイテム＆敵編成テーブル・全10箇所30秒無敵ボーナス面・Math.imul 決定論的縦型盤面生成（6マス安全保証/マルチ4隅安全保証）・グリッド⇔ワールド変換・209bit盤面圧縮/復元ヘルパーを実装
  *
@@ -240,23 +238,23 @@ const STAGE_ENEMY_ROSTER = Object.freeze([
   [[E.KONDORIA, 2], [E.OVAPE, 1], [E.PASS, 5], [E.PONTAN, 2]]                    // 50 (10)
 ]);
 
-/** 10面ごとのテーマ背景＆床色パレット（初代ボンバーマン忠実の深色フロア×無彩色ブロック彩度分離） */
+/** 10面ごとのテーマ背景＆床色パレット（初代ボンバーマン忠実の深色フロア×落ち着いたライトグレーレンガ彩度分離） */
 const STAGE_THEMES = Object.freeze([
-  Object.freeze({ name: 'GREEN FIELD',   bgHex: 0x09240b, floorA: 0x166e1a, floorB: 0x125e16, wallHex: 0x9ea8b4, brickHex: 0xdedad2 }), // 1..10 & マルチ基本
-  Object.freeze({ name: 'BLUE FACTORY',  bgHex: 0x0a1628, floorA: 0x183a63, floorB: 0x133054, wallHex: 0x9aa6b5, brickHex: 0xdad7d0 }), // 11..20
-  Object.freeze({ name: 'AMBER RUINS',   bgHex: 0x17120a, floorA: 0x3f2e18, floorB: 0x342513, wallHex: 0x9aa2aa, brickHex: 0xe0dcd2 }), // 21..30
-  Object.freeze({ name: 'PURPLE CRYPT',  bgHex: 0x140e24, floorA: 0x2c1d4f, floorB: 0x231640, wallHex: 0x9ca0b4, brickHex: 0xdcd9d4 }), // 31..40
-  Object.freeze({ name: 'CRIMSON CORE',  bgHex: 0x1e0b11, floorA: 0x471725, floorB: 0x39121d, wallHex: 0xa09aa4, brickHex: 0xdfdbd3 })  // 41..50
+  Object.freeze({ name: 'GREEN FIELD',   bgHex: 0x09240b, floorA: 0x166e1a, floorB: 0x125e16, wallHex: 0x9ea8b4, brickHex: 0xc4c8ce }), // 1..10 & マルチ基本
+  Object.freeze({ name: 'BLUE FACTORY',  bgHex: 0x0a1628, floorA: 0x183a63, floorB: 0x133054, wallHex: 0x9aa6b5, brickHex: 0xc0c6cf }), // 11..20
+  Object.freeze({ name: 'AMBER RUINS',   bgHex: 0x17120a, floorA: 0x3f2e18, floorB: 0x342513, wallHex: 0x9aa2aa, brickHex: 0xc6c4be }), // 21..30
+  Object.freeze({ name: 'PURPLE CRYPT',  bgHex: 0x140e24, floorA: 0x2c1d4f, floorB: 0x231640, wallHex: 0x9ca0b4, brickHex: 0xc3c4cc }), // 31..40
+  Object.freeze({ name: 'CRIMSON CORE',  bgHex: 0x1e0b11, floorA: 0x471725, floorB: 0x39121d, wallHex: 0xa09aa4, brickHex: 0xc5c3c7 })  // 41..50
 ]);
 
-/** ボーナス面専用テーマ（高揚感のあるロイヤルパープル床×初代調和ストーン） */
+/** ボーナス面専用テーマ（高揚感のあるロイヤルパープル床×初代調和ライトグレーストーン） */
 const BONUS_THEME = Object.freeze({
   name: 'BONUS STAGE',
   bgHex: 0x160e2e,
   floorA: 0x2e2a78,
   floorB: 0x242063,
   wallHex: 0xa3aebc,
-  brickHex: 0xe2ded6
+  brickHex: 0xc8ccd4
 });
 
 /* ============================================================================

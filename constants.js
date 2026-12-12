@@ -1,12 +1,12 @@
 /**
  * constants.js
- * @version v2.3 (Classic 11x35 Vertical Scroll Grid & 6 Secret Bonus Constants - Phase F1)
+ * @version v2.4 (Max Safe Robot Visibility Scale 0.280 with Zero Balance Impact - Phase P1)
  * @changes
- *   - ソロ通常面の縦長迷路サイズ SOLO_GRID_ROWS を 25 → 35 へ拡張（外壁含む 11列 × 35行、内壁 9×33、通行可能 233 セル・縦断 9.4s で初代FC版と同等の探索感と 200 秒バランスを回復）
- *   - 初代ボンバーマン名物の隠れキャラへのオマージュとして、ソロ通常面限定のシークレットボーナス6種定数 SECRET_TYPES および SECRET_META（B MARK +2,000 / GODDESS +4,000 / FIZZ CAN +6,000 / RETRO PAD +10,000 / DEV STAR +15,000 / MASTER CROWN +25,000）を追加
- *   - 上記2点以外の全カメラ定数・4色パレット・プール上限・アイテム/敵定義・安全ユーティリティは v2.2 のまま 100% 維持
+ *   - ゲームバランス（当たり判定 PLAYER_RADIUS=0.34・速度・角補正・カメラ距離）を一切変更せずロボットの視認性を最大安全サイズまで引き上げるため、ROBOT_MODEL_SCALE を 0.245 → 0.280（身長 1.25u・壁 0.68u の 1.84倍・投影面積 +30.6%・壁際走行めり込みなし）へ更新
+ *   - 上記 ROBOT_MODEL_SCALE およびヘッダー来歴以外の全定数・グリッド寸法・カメラ定数・4色パレット・プール上限・アイテム/シークレット/敵定義・安全ユーティリティは v2.3 のまま 100% 維持
  *
  * @history
+ *   - v2.3 (Phase F1): SOLO_GRID_ROWS を 25 → 35 へ拡張し、初代オマージュのソロ通常面限定シークレットボーナス6種定数（SECRET_TYPES / SECRET_META）を追加
  *   - v2.2 (Phase C1): ロボ視認性最適化のため 3D カメラ定数（CAMERA_FOV: 44 → 39、CAMERA_ELEVATION_DEG: 68 → 57、CAMERA_LEAD_Z: -1.8 → -1.2）および ROBOT_MODEL_SCALE（0.22 → 0.245）を黄金比へ更新
  *   - v2.1 (Phase V1): ROBOT_COLORS を高視認性新4色パレット（YELLOW / CYAN / PINK / LIME）へ刷新し、MAX_BLAST_POOL を 64 → 112 へ拡張
  *   - v2.0 (Phase 1): 縦型スクロールボンバーマン用コア定数（https://norion3.github.io/bom/・グリッド寸法・仰角68度カメラ・60fps描画上限・プール上限・4色パレット・初代8アイテム＆8敵・連鎖倍率・PlatformDetector / SafeStorage / 安全ユーティリティ）を実装
@@ -100,8 +100,8 @@ export const PHYSICS_SUBSTEPS = 2;
 /** 最大プレイ人数（Stage A はスロット0のソロ専用、Stage B で最大4人対応） */
 export const MAX_PLAYERS = 4;
 
-/** 無改造 robo_model.glb の1マス最適化スケール（身長 1.10u・壁 0.68u の 1.62倍・横半幅 0.31u < PLAYER_RADIUS 0.34u） */
-export const ROBOT_MODEL_SCALE = 0.245;
+/** 無改造 robo_model.glb の最大安全スケール（身長 1.25u・壁 0.68u の 1.84倍・投影面積 +30.6%・静止横半幅 0.353u < 壁隙間 0.360u・当たり判定 PLAYER_RADIUS=0.34 完全不変） */
+export const ROBOT_MODEL_SCALE = 0.280;
 
 /** 高視認性4色ロボットカラーパレット（黄・シアン・ピンク・ライム：3D装甲＆UI＆弾幕バッジ統一SSOT） */
 export const ROBOT_COLORS = Object.freeze([
