@@ -1,11 +1,13 @@
 /**
  * constants.js
- * @version v2.5 (Telephoto Miniature Camera FOV 24deg & Elevation 64deg - Phase S1)
+ * @version v2.6 (GRAVITY Ranking Balanced Score Table & Full-Digit Score Formatting up to 9,999,999 - Phase N1)
  * @changes
- *   - 3Dカメラ定数を望遠箱庭カメラ最適化仕様（CAMERA_FOV: 39 → 24、CAMERA_ELEVATION_DEG: 57 → 64）へ更新し、縦長画面上端の台形すぼみと1マス縮小を解消（CAMERA_LEAD_Z: -1.2 は維持）
- *   - 上記 CAMERA_FOV / CAMERA_ELEVATION_DEG およびヘッダー来歴以外の全定数・グリッド寸法・ロボットスケール・4色パレット・プール上限・アイテム/シークレット/敵定義・安全ユーティリティは v2.4 のまま 100% 維持
+ *   - GRAVITYランキングで敵撃破と連鎖の腕前を素直に競えるよう、全スコア定数を適正レンジへ刷新（敵8種: 100/150/200/300/400/500/700/1000、同時撃破・誘爆連鎖倍率 CHAIN_KILL_MULTIPLIERS: [1, 2, 3, 4]、アイテム取得 ITEM_META / SCORE_VALUES.ITEM_PICKUP: 300、ステージクリア: 200・残タイム: 2/秒・ノーダメ: 300・50面完走: 5000、シークレット6種: 500/800/1000/1500/2000/3000）
+ *   - 得点の変化を1の位まで鮮明に視認できるよう、formatScore() の 100,000 以上 k 省略を撤廃し、9,999,999（1,000万点未満）まで単位なしのフル生数字表示へ変更（10,000,000 以上のみ M 短縮防護）
+ *   - 上記スコア定数・formatScore() およびヘッダー来歴以外の全定数・グリッド寸法・望遠箱庭カメラ定数・ロボットスケール・4色パレット・プール上限・環境判定・安全ユーティリティは v2.5 のまま 100% 維持
  *
  * @history
+ *   - v2.5 (Phase S1): 3Dカメラ定数を望遠箱庭カメラ最適化仕様（CAMERA_FOV: 39 → 24、CAMERA_ELEVATION_DEG: 57 → 64）へ更新し、縦長画面上端の台形すぼみと1マス縮小を解消
  *   - v2.4 (Phase P1): ゲームバランス（当たり判定 PLAYER_RADIUS=0.34・速度・角補正・カメラ距離）を一切変更せずロボットの視認性を最大安全サイズまで引き上げるため、ROBOT_MODEL_SCALE を 0.245 → 0.280（身長 1.25u・壁 0.68u の 1.84倍・投影面積 +30.6%・壁際走行めり込みなし）へ更新
  *   - v2.3 (Phase F1): SOLO_GRID_ROWS を 25 → 35 へ拡張し、初代オマージュのソロ通常面限定シークレットボーナス6種定数（SECRET_TYPES / SECRET_META）を追加
  *   - v2.2 (Phase C1): ロボ視認性最適化のため 3D カメラ定数（CAMERA_FOV: 44 → 39、CAMERA_ELEVATION_DEG: 68 → 57、CAMERA_LEAD_Z: -1.8 → -1.2）および ROBOT_MODEL_SCALE（0.22 → 0.245）を黄金比へ更新
@@ -205,7 +207,7 @@ export const ITEM_TYPES = Object.freeze({
   PERFECT: 'perfect'
 });
 
-/** 全8種パワーアップパネル定義（永続3種＝金枠四角台座／一時5種＝水色枠八角台座） */
+/** 全8種パワーアップパネル定義（永続3種＝金枠四角台座／一時5種＝水色枠八角台座・GRAVITYランキング適正配点） */
 export const ITEM_META = Object.freeze({
   [ITEM_TYPES.FIRE]: Object.freeze({
     id: ITEM_TYPES.FIRE,
@@ -215,7 +217,7 @@ export const ITEM_META = Object.freeze({
     pedestalKind: 'gold_square',
     iconHex: 0xf97316,
     accentHex: 0xfef08a,
-    score: 1000,
+    score: 300,
     blastEnemy: 'oneal'
   }),
   [ITEM_TYPES.BOMB]: Object.freeze({
@@ -226,7 +228,7 @@ export const ITEM_META = Object.freeze({
     pedestalKind: 'gold_square',
     iconHex: 0x334155,
     accentHex: 0x38bdf8,
-    score: 1000,
+    score: 300,
     blastEnemy: 'ballom'
   }),
   [ITEM_TYPES.SPEED]: Object.freeze({
@@ -237,7 +239,7 @@ export const ITEM_META = Object.freeze({
     pedestalKind: 'gold_square',
     iconHex: 0x38bdf8,
     accentHex: 0xfacc15,
-    score: 1000,
+    score: 300,
     blastEnemy: 'dahl'
   }),
   [ITEM_TYPES.REMOTE]: Object.freeze({
@@ -248,7 +250,7 @@ export const ITEM_META = Object.freeze({
     pedestalKind: 'cyan_octagon',
     iconHex: 0xef4444,
     accentHex: 0xf8fafc,
-    score: 1000,
+    score: 300,
     blastEnemy: 'kondoria'
   }),
   [ITEM_TYPES.WALLPASS]: Object.freeze({
@@ -259,7 +261,7 @@ export const ITEM_META = Object.freeze({
     pedestalKind: 'cyan_octagon',
     iconHex: 0xd97706,
     accentHex: 0x67e8f9,
-    score: 1000,
+    score: 300,
     blastEnemy: 'minvo'
   }),
   [ITEM_TYPES.BOMBPASS]: Object.freeze({
@@ -270,7 +272,7 @@ export const ITEM_META = Object.freeze({
     pedestalKind: 'cyan_octagon',
     iconHex: 0x475569,
     accentHex: 0x34d399,
-    score: 1000,
+    score: 300,
     blastEnemy: 'ovape'
   }),
   [ITEM_TYPES.FIREMAN]: Object.freeze({
@@ -281,7 +283,7 @@ export const ITEM_META = Object.freeze({
     pedestalKind: 'cyan_octagon',
     iconHex: 0xfb923c,
     accentHex: 0xfef08a,
-    score: 1000,
+    score: 300,
     blastEnemy: 'pass'
   }),
   [ITEM_TYPES.PERFECT]: Object.freeze({
@@ -292,7 +294,7 @@ export const ITEM_META = Object.freeze({
     pedestalKind: 'cyan_octagon',
     iconHex: 0xfde047,
     accentHex: 0xf472b6,
-    score: 1000,
+    score: 300,
     blastEnemy: 'pontan'
   })
 });
@@ -307,13 +309,13 @@ export const SECRET_TYPES = Object.freeze({
   MASTER_CROWN: 'master_crown'
 });
 
-/** シークレットボーナス6種メタ定義（各ステージ1回限定・ランキング公平レンジ適正化） */
+/** シークレットボーナス6種メタ定義（各ステージ1回限定・GRAVITYランキング適正レンジ） */
 export const SECRET_META = Object.freeze({
   [SECRET_TYPES.B_MARK]: Object.freeze({
     id: SECRET_TYPES.B_MARK,
     name: 'B MARK',
     shortLabel: 'SECRET B MARK!',
-    score: 2000,
+    score: 500,
     iconHex: 0xef4444,
     accentHex: 0xfacc15
   }),
@@ -321,7 +323,7 @@ export const SECRET_META = Object.freeze({
     id: SECRET_TYPES.GODDESS,
     name: 'GODDESS',
     shortLabel: 'SECRET GODDESS!',
-    score: 4000,
+    score: 800,
     iconHex: 0xfacc15,
     accentHex: 0xfef08a
   }),
@@ -329,7 +331,7 @@ export const SECRET_META = Object.freeze({
     id: SECRET_TYPES.FIZZ_CAN,
     name: 'FIZZ CAN',
     shortLabel: 'SECRET FIZZ CAN!',
-    score: 6000,
+    score: 1000,
     iconHex: 0x38bdf8,
     accentHex: 0xe0f2fe
   }),
@@ -337,7 +339,7 @@ export const SECRET_META = Object.freeze({
     id: SECRET_TYPES.RETRO_PAD,
     name: 'RETRO PAD',
     shortLabel: 'SECRET RETRO PAD!',
-    score: 10000,
+    score: 1500,
     iconHex: 0xef4444,
     accentHex: 0xf8fafc
   }),
@@ -345,7 +347,7 @@ export const SECRET_META = Object.freeze({
     id: SECRET_TYPES.DEV_STAR,
     name: 'DEV STAR',
     shortLabel: 'SECRET DEV STAR!',
-    score: 15000,
+    score: 2000,
     iconHex: 0xf59e0b,
     accentHex: 0xfde047
   }),
@@ -353,7 +355,7 @@ export const SECRET_META = Object.freeze({
     id: SECRET_TYPES.MASTER_CROWN,
     name: 'MASTER CROWN',
     shortLabel: 'SECRET CROWN!',
-    score: 25000,
+    score: 3000,
     iconHex: 0xf472b6,
     accentHex: 0xfef08a
   })
@@ -374,7 +376,7 @@ export const ENEMY_TYPES = Object.freeze({
 export const ENEMY_BASE_FLOAT_Y = 0.16;
 export const ENEMY_WALL_LIFT_Y = 0.42;
 
-/** 全8種敵キャラクター定義（初代公式得点・行動AI＋既存かわいいマスコット造形ファミリー） */
+/** 全8種敵キャラクター定義（GRAVITYランキング向け10倍カーブ適正得点・行動AI＋かわいいマスコット造形） */
 export const ENEMY_META = Object.freeze({
   [ENEMY_TYPES.BALLOM]: Object.freeze({
     id: ENEMY_TYPES.BALLOM,
@@ -392,7 +394,7 @@ export const ENEMY_META = Object.freeze({
   [ENEMY_TYPES.ONEAL]: Object.freeze({
     id: ENEMY_TYPES.ONEAL,
     name: 'オニール',
-    score: 200,
+    score: 150,
     speed: 2.30,
     wallPass: false,
     chaseLevel: 1,
@@ -405,7 +407,7 @@ export const ENEMY_META = Object.freeze({
   [ENEMY_TYPES.DAHL]: Object.freeze({
     id: ENEMY_TYPES.DAHL,
     name: 'ダル',
-    score: 400,
+    score: 200,
     speed: 2.80,
     wallPass: false,
     chaseLevel: 0,
@@ -418,7 +420,7 @@ export const ENEMY_META = Object.freeze({
   [ENEMY_TYPES.MINVO]: Object.freeze({
     id: ENEMY_TYPES.MINVO,
     name: 'ミンボー',
-    score: 800,
+    score: 300,
     speed: 3.30,
     wallPass: false,
     chaseLevel: 2,
@@ -431,7 +433,7 @@ export const ENEMY_META = Object.freeze({
   [ENEMY_TYPES.KONDORIA]: Object.freeze({
     id: ENEMY_TYPES.KONDORIA,
     name: 'コンドリア',
-    score: 1000,
+    score: 400,
     speed: 1.25,
     wallPass: true,
     chaseLevel: 2,
@@ -444,7 +446,7 @@ export const ENEMY_META = Object.freeze({
   [ENEMY_TYPES.OVAPE]: Object.freeze({
     id: ENEMY_TYPES.OVAPE,
     name: 'オバピー',
-    score: 2000,
+    score: 500,
     speed: 2.15,
     wallPass: true,
     chaseLevel: 0,
@@ -457,7 +459,7 @@ export const ENEMY_META = Object.freeze({
   [ENEMY_TYPES.PASS]: Object.freeze({
     id: ENEMY_TYPES.PASS,
     name: 'パース',
-    score: 4000,
+    score: 700,
     speed: 3.60,
     wallPass: false,
     chaseLevel: 3,
@@ -470,7 +472,7 @@ export const ENEMY_META = Object.freeze({
   [ENEMY_TYPES.PONTAN]: Object.freeze({
     id: ENEMY_TYPES.PONTAN,
     name: 'ポンタン',
-    score: 8000,
+    score: 1000,
     speed: 3.70,
     wallPass: true,
     chaseLevel: 3,
@@ -496,16 +498,16 @@ export const BONUS_STAGE_TIME_SEC = 30;
 export const PONTAN_TIMEOUT_COUNT = 10;
 export const STAGE_READY_GRACE_SEC = 0.65;
 
-/** 同時撃破・誘爆連鎖スコア倍率テーブル（1体目x1 → 2体目x2 → 3体目x4 → 4体目以降x8） */
-export const CHAIN_KILL_MULTIPLIERS = Object.freeze([1, 2, 4, 8]);
+/** 同時撃破・誘爆連鎖スコア倍率テーブル（1体目x1 → 2体目x2 → 3体目x3 → 4体目以降x4） */
+export const CHAIN_KILL_MULTIPLIERS = Object.freeze([1, 2, 3, 4]);
 
-/** ボーナス・クリア得点定数 */
+/** ボーナス・クリア得点定数（GRAVITYランキング適正バランス） */
 export const SCORE_VALUES = Object.freeze({
-  ITEM_PICKUP: 1000,
-  NO_DAMAGE_BONUS: 1000,
-  TIME_BONUS_PER_SEC: 10,
-  STAGE_CLEAR_BASE: 500,
-  LOOP_CLEAR_BONUS: 10000
+  ITEM_PICKUP: 300,
+  NO_DAMAGE_BONUS: 300,
+  TIME_BONUS_PER_SEC: 2,
+  STAGE_CLEAR_BASE: 200,
+  LOOP_CLEAR_BONUS: 5000
 });
 
 /** 余韻（Afterglow）時間定数（ms・メインループ visDt 駆動） */
@@ -613,18 +615,15 @@ export function truncateEmojiSafe(str, maxLen) {
 }
 
 /**
- * スコア表示フォーマット（100,000以上は桁溢れ防止の短縮表記に対応）
+ * スコア表示フォーマット（9,999,999 まで単位なしの1の位フル表示・10,000,000 以上のみ桁溢れ防護の M 短縮表記）
  * @param {number} score
  * @param {boolean} padZero
  * @returns {string}
  */
 export function formatScore(score, padZero = false) {
   const safe = Number.isFinite(score) ? Math.max(0, Math.floor(score)) : 0;
-  if (safe >= 1000000) {
-    return `${Math.floor(safe / 10000) / 100}M`;
-  }
-  if (safe >= 100000) {
-    return `${Math.floor(safe / 100) / 10}k`;
+  if (safe >= 10000000) {
+    return `${Math.floor(safe / 100000) / 10}M`;
   }
   if (padZero) {
     return String(safe).padStart(5, '0');

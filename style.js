@@ -1,13 +1,13 @@
 /**
  * style.js
- * @version v2.4 (Free-Position Floating Virtual Joystick CSS & Right-Aligned Controls Deck - Phase V7)
+ * @version v2.5 (Expanded HUD Score Area & 7-Digit Full-Number .is-long Auto-Fit Style - Phase N7)
  * @changes
- *   - #controls-deck の配置を justify-content: space-between から justify-content: flex-end へ変更し、固定 #jog-zone 撤去後も A/B ボタン（#right-controls）の右下固定位置を厳密維持
- *   - 固定 #jog-zone CSS を撤去し、画面全域フリー位置対応の #floating-jog-layer（position: fixed; inset: 0; z-index: 24; pointer-events: none; overflow: hidden;）および #jog-base（92px・待機時 opacity: 0 非表示・.is-active 出現・left:0/top:0＋GPU translate3d 専用）と #jog-knob（40px・GPU translate3d 専用）へ刷新
- *   - 端末サイズ別 @media（max-width: 380px / min-width: 420px / max-height: 560px）から旧 #jog-zone と #jog-base の top 上書き指定を除去し、フリー位置座標系（left:0; top:0;）と一致するサイズ調整のみへ整理
- *   - 上記以外の全本編UIスタイル（iOS WebKit完全マスク・HUD・ステージバナー・弾幕・固定A/Bボタン・ユーティリティドック・ボトムシートメニュー・開始/ソロ/マルチ1〜4位リザルトモーダル）は v2.3 のまま 100% 維持
+ *   - 9,999,999（7桁）まで単位 K なしのフル生数字を全機種で折り返し・重なりゼロ表示するため、.hud-bar のパディング・ギャップ（padding: 0 10px → 0 8px、gap: 6px → 4px）および左バッジ群（.hud-left gap: 6px → 4px、#hud-stage padding: 2px 6px → 2px 5px / letter-spacing: 0.04em → 0.02em、#hud-power-mini gap: 5px → 4px）をスリム化して中央 #hud-score-wrap の表示領域を最大限確保
+ *   - #hud-score へ min-width: 78px; text-align: center; を設定し、7桁以上（>= 1,000,000）表示時のみ dom_ui.js (Phase N8) から差分付与する #hud-score.is-long（font-size: 13.5px; letter-spacing: 0;）スタイルを追加
+ *   - 上記上段 HUD 得点表示領域最適化およびヘッダー来歴以外の全本編UIスタイル（iOS WebKit完全マスク・ステージバナー・弾幕・フリー位置仮想ジョグ・固定A/Bボタン・ユーティリティドック・ボトムシートメニュー・開始/ソロ/マルチ1〜4位リザルトモーダル・端末サイズ別 @media）は v2.4 のまま 100% 維持
  *
  * @history
+ *   - v2.4 (Phase V7): #controls-deck を justify-content: flex-end へ変更し、固定 #jog-zone CSS を撤去して画面全域フリー位置フローティング仮想ジョグ（#floating-jog-layer / #jog-base / #jog-knob）へ刷新
  *   - v2.3 (Phase U6): 不要となった上下オフスクリーン方向マーカー CSS および上段右 30FPS 縦型ミニレーダー CSS を完全撤去
  *   - v2.2 (Refactor Phase R3): debug_tools.js 移設分のデバッグ CSS および lobby_ui.js 移設分の EntryShield / ロビー / 待機室 CSS を除去し、本編UI＋マルチ1〜4位リザルト専用へスリム化
  *   - v2.1 (Phase 31): Stage B EntryShield・マルチプレイロビー・マッチング待機室・マルチ1〜4位確定リザルトテーブル（.multi-rank-list / #btn-modal-lobby）のスタイルを追加
@@ -199,7 +199,7 @@ html, body {
   width: 100%;
   max-width: 440px;
   height: var(--hud-height);
-  padding: 0 10px;
+  padding: 0 8px;
   border-radius: 15px;
   background-color: rgba(15, 23, 42, 0.80);
   border: 1px solid rgba(255, 255, 255, 0.14);
@@ -207,13 +207,13 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 4px;
 }
 
 .hud-left {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
   flex-shrink: 0;
 }
@@ -221,11 +221,11 @@ html, body {
 #hud-stage {
   font-size: 11px;
   font-weight: 900;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.02em;
   color: #fbbf24;
   background-color: rgba(251, 191, 36, 0.14);
   border: 1px solid rgba(251, 191, 36, 0.30);
-  padding: 2px 6px;
+  padding: 2px 5px;
   border-radius: 8px;
   line-height: 1.1;
   white-space: nowrap;
@@ -286,7 +286,7 @@ html, body {
 #hud-power-mini {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   flex-shrink: 0;
   font-size: 10px;
   font-weight: 800;
@@ -322,9 +322,16 @@ html, body {
   font-weight: 900;
   color: #ffffff;
   letter-spacing: 0.02em;
+  min-width: 78px;
+  text-align: center;
   font-variant-numeric: tabular-nums;
   font-feature-settings: "tnum";
   white-space: nowrap;
+}
+
+#hud-score.is-long {
+  font-size: 13.5px;
+  letter-spacing: 0;
 }
 
 #hud-time-wrap {

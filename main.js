@@ -1,12 +1,13 @@
 /**
  * main.js
- * @version v2.5 (Debug Design Gallery 60fps Pause-Render Hook & Immediate Main-Scene Restore Callback - Phase S9)
+ * @version v2.6 (Natural-Speed Visual Blasts & Stage FX Continuation during Miss/GameOver Afterglow - Phase N9)
  * @changes
- *   - mainLoop() のデバッグ一時停止ブロック内へ、デザイン図鑑展開中のみ 60fps アキュムレータ（12.0ms）経由で debugToolsApi.renderGalleryFrame(galleryVisDt) を実行するフックを追加（本編物理・制限時間・BGM の完全一時停止は維持）
- *   - loadDebugToolsIfEnabled() の initDebugTools() へ onRenderMainScene: renderScene を注入し、onResumeAfterClose および handleLayoutResize() で図鑑・デバッグパネル閉鎖時の本編キャンバス1フレーム即時復元（焼き付き完全防止）を保証
- *   - 上記デザイン図鑑描画・復帰フックおよびヘッダー来歴以外のソロ全50面・ボーナス面・2周目ループ・マルチ180秒対戦・multi_match.js 結線・60fps描画アキュムレータ・WebGLコンテキストロスト非破壊復帰の全挙動は v2.4 のまま 100% 維持
+ *   - entity.js (v2.8) から当たり判定なしで残存爆風を自然等速（1.0x）で燃え尽きさせプール返却する updateBlastsVisualOnly をインポート
+ *   - mainLoop() の phase === 'miss' および phase === 'gameover' 描画分岐で updateBlastsVisualOnly(visDt) と updateStageVisuals(visDt, gameState.simTimeSec + idleVisualSec) を継続駆動するよう接続し、被弾時の爆風凍結バグおよびレンガ崩壊・敵撃破演出の途中フリーズを物理根絶
+ *   - 上記ミス／ゲームオーバー余韻中の爆風＆ステージ演出継続駆動およびヘッダー来歴以外のソロ全50面・ボーナス面・2周目ループ・マルチ180秒対戦・デザイン図鑑一時停止描画＆復帰復元・60fps描画アキュムレータ・WebGLコンテキストロスト非破壊復帰の全挙動は v2.5 のまま 100% 維持
  *
  * @history
+ *   - v2.5 (Phase S9): mainLoop() のデバッグ一時停止ブロック内へデザイン図鑑展開中のみ 60fps アキュムレータ経由で renderGalleryFrame() を実行するフックおよび閉鎖時 renderScene() 即復元コールバックを追加
  *   - v2.4 (Refactor Phase RF13): multi_match.js から registerMultiMatchCallbacks / checkMultiMatchEnd / updateMultiCpuBots をインポートし、runPhysicsSubStep() で updatePlayer() 直後に updateMultiCpuBots() を実行するよう結線
  *   - v2.3 (Phase U8): 不要となった RadarHUD（./hud.js?v=1）および updateOffscreenIndicators（./dom_ui.js?v=1）の全呼び出し＆#btn-radar バインドを撤去し、ステージ開始バナーを見出し1行へ統一
  *   - v2.2 (Refactor Phase R5): デバッグコントローラーを debug_tools.js の完全絶対URL動的 import() へ分離し、ロビー・待機室UI参照を lobby_ui.js へ切り替えてスリム化
@@ -95,7 +96,8 @@ import {
 } from './multi_match.js?v=1';
 
 import {
-  updateAllEntities
+  updateAllEntities,
+  updateBlastsVisualOnly
 } from './entity.js?v=1';
 
 import { NetworkManager } from './network.js?v=1';
@@ -889,6 +891,9 @@ function mainLoop(nowMs) {
       }
     }
   } else if (phase === 'miss') {
+    idleVisualSec += visDt;
+    updateBlastsVisualOnly(visDt);
+    updateStageVisuals(visDt, gameState.simTimeSec + idleVisualSec);
     updateMissPresentation(visDt);
     updateParticles(visDt);
     updateCharacterAnimations(visDt);
@@ -901,6 +906,9 @@ function mainLoop(nowMs) {
       }
     }
   } else if (phase === 'gameover') {
+    idleVisualSec += visDt;
+    updateBlastsVisualOnly(visDt);
+    updateStageVisuals(visDt, gameState.simTimeSec + idleVisualSec);
     if (gameState.mode === 'solo') {
       updateMissPresentation(visDt);
     }

@@ -1,12 +1,12 @@
 /**
  * dom_ui.js
- * @version v2.4 (Free-Position Floating Joystick Layer Mount & Layout Bottom-Candidates Fix - Phase V8)
+ * @version v2.5 (7-Digit Full-Number Score .is-long Auto-Fit Differential Toggle in updateHUD - Phase N8)
  * @changes
- *   - #controls-deck 内から固定 #jog-zone を撤去し、フリー位置フローティング仮想ジョグ用の独立レイヤー #floating-jog-layer（#jog-base / 4方向ドット / #jog-knob）をマウント＆ uiRefs.floatingJogLayer へ参照キャッシュ
- *   - 【監査バグ修正】updateLayout() の bottomCandidates から uiRefs.jogZone / uiRefs.jogBase を除外し、フリー位置ジョグ操作中のリサイズや visualViewport 変化でも botOccPx およびカメラ視野が 0.0px ズレないよう保証
- *   - 上記以外の本編上段30px HUD（ソロ＆マルチ対応）・高空弾幕コンテナ・固定A/Bボタン＆ユーティリティドック・ボトムシートメニュー・開始/ソロ/マルチ1〜4位リザルトモーダル・軽量デバッグ状態ブリッジ・3パスバッチDOMフローティング・8イベント安全タップは v2.3 のまま 100% 維持
+ *   - style.js (v2.5) の #hud-score.is-long と連動し、updateHUD() 内でスコア文字列長が7桁以上（scoreText.length >= 7）のときのみ #hud-score へ .is-long クラスを差分切替するよう hudCache.scoreLong を追加（iPhone SE 375px 〜 Pro Max 430px 全機種で 9,999,999 まで桁溢れ 0.0px のフル生数字表示を保証）
+ *   - 上記 #hud-score.is-long 差分切替およびヘッダー来歴以外のフリー位置フローティング仮想ジョグレイヤーマウント・レイアウト底辺候補計算・本編上段30px HUD・高空弾幕コンテナ・固定A/Bボタン＆ユーティリティドック・ボトムシートメニュー・開始/ソロ/マルチ1〜4位リザルトモーダル・軽量デバッグ状態ブリッジ・3パスバッチDOMフローティング・8イベント安全タップは v2.4 のまま 100% 維持
  *
  * @history
+ *   - v2.4 (Phase V8): #controls-deck 内から固定 #jog-zone を撤去してフリー位置フローティング仮想ジョグ用 #floating-jog-layer をマウントし、updateLayout() の bottomCandidates からジョグ要素を除外して操作中カメラズレ 0.0px を保証
  *   - v2.3 (Phase U7): 不要となった上下オフスクリーン方向マーカーのSVG・DOM・updateOffscreenIndicators()、右上30FPSミニレーダーのSVG・DOM、および開始モーダル（#modal-desc）／ステージバナー（#stage-banner-sub）のヒント文を撤去・非表示化
  *   - v2.2 (Refactor Phase R4): debug_tools.js 移設分のデバッグ DOM/API および lobby_ui.js 移設分のロビー/待機室 DOM/API を除去し、軽量デバッグ状態ブリッジ（isDebugPanelOpen / setDebugPanelOpenState / uiRefs.btnDebug 枠）を残置してスリム化
  *   - v2.1 (Phase 32): Stage B マルチプレイロビー・マッチング待機室・マルチ1〜4位確定リザルトテーブル（showMultiResultModal）・スロット不変マルチHUD表示を追加
@@ -228,6 +228,7 @@ const hudCache = {
   fireText: '',
   bombText: '',
   scoreText: '',
+  scoreLong: false,
   timeText: '',
   timeLow: false,
   powerVisible: false,
@@ -536,6 +537,7 @@ export function mountDOM() {
   hudCache.fireText = '';
   hudCache.bombText = '';
   hudCache.scoreText = '';
+  hudCache.scoreLong = false;
   hudCache.timeText = '';
   hudCache.timeLow = false;
   hudCache.powerVisible = false;
@@ -880,12 +882,17 @@ export function updateHUD(force = false) {
     if (uiRefs.hudBombVal) uiRefs.hudBombVal.textContent = bombText;
   }
 
-  // 3) スコア（マルチ時はローカルスロットスコア、ソロ時は gameState.score）
+  // 3) スコア（マルチ時はローカルスロットスコア、ソロ時は gameState.score・7桁以上時のみ .is-long 差分切替）
   const rawScore = isMulti ? safeFinite(lp.score, 0) : safeFinite(gameState.score, 0);
   const scoreText = formatScore(rawScore, true);
   if (force || hudCache.scoreText !== scoreText) {
     hudCache.scoreText = scoreText;
     if (uiRefs.hudScore) uiRefs.hudScore.textContent = scoreText;
+  }
+  const scoreLong = scoreText.length >= 7;
+  if (force || hudCache.scoreLong !== scoreLong) {
+    hudCache.scoreLong = scoreLong;
+    if (uiRefs.hudScore) uiRefs.hudScore.classList.toggle('is-long', scoreLong);
   }
 
   // 4) 残り時間（通常面/マルチ 20秒以下・ボーナス面 5秒以下で警告色）

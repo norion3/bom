@@ -1,12 +1,15 @@
 /**
  * entity.js
- * @version v2.7 (Delegation to secret_bonus.js & multi_match.js - Refactor Phase RF12)
+ * @version v2.8 (Anti-Bomb-Tunneling Enemy Turn, 0.56u Contact & Bomb Shield, Natural-Speed Visual Blasts & Clean Kill Sync - Phase N5)
  * @changes
- *   - ソロ通常面限定シークレットボーナス3種（RETRO PAD / DEV STAR / MASTER CROWN）の集計・出現トリガーを Phase RF9 で一元集約した ./secret_bonus.js?v=1（recordSecretBombDetonation / recordSecretBrickBroken / recordSecretEnemyKilled）へ委譲
- *   - マルチ対戦専用ルール（180秒時間管理・残り45秒サドンデス＆圧壊・1〜4位順位決着・registerEntityCallbacks / checkMultiMatchEnd）を Phase RF11 で一元集約した ./multi_match.js?v=1（updateMultiMatchTick）へ委譲し、不要となったマルチ専用定数・ステート・関数および import 参照を除去してスリム化
- *   - 上記構造リファクタリング以外のソロ制限時間＆200秒ポンタン襲来・ボーナス面30秒進行・案B2出口扉自動開錠＆暖金スパーク・爆弾起爆＆0.05sドミノ誘爆・初代3Dギザギザ十字爆風4段階キレ＆26Hz反転アニメ・敵やられ2拍子演出・敵8種AI・デバッグ検証ヘルパー3種は v2.6 のまま 100% 維持
+ *   - 敵移動の壁／爆弾ブロック判定へ進行方向の中心超過量 forwardOffset >= -(step + 0.04) ガードおよび滑らか反転押し戻し（Uターン時は最大 0.14u クランプで瞬間ワープ違和感防止、直交転換時はセル中心整列）を導入し、直前設置爆弾のすり抜け貫通バグを 0% 化
+ *   - 敵との接触距離を 0.64u → 0.56u（ENEMY_CONTACT_DIST）へ適正化し、自機と敵が別セルにおり自機セル（または中間セル）に生存爆弾があって敵が爆弾中心から 0.50u 以上外側にいる場合の爆弾シールド保護（isProtectedByBombShield：同セル後出しズル不可）を追加
+ *   - world_fx.js (v1.2) の自然2拍子敵撃破演出へ整合するため、撃破 0.00s 目の過剰22粒子を削除し startEnemyDeathAnimation(en.mesh, colorHex) へ本体色を引き渡し
+ *   - ミス／ゲームオーバー余韻中に当たり判定を一切行わず残存爆風を自然等速（1.0x）で燃え尽きさせプール返却する updateBlastsVisualOnly(dt) を export 追加
+ *   - 上記4点およびヘッダー来歴以外のソロ制限時間＆ポンタン襲来・ボーナス面30秒進行・出口扉自動開錠・爆弾起爆＆0.05sドミノ誘爆・初代3Dギザギザ十字爆風4段階キレ＆26Hz反転アニメ・敵8種AI方向選択・壁通過リフト・デバッグ検証ヘルパー3種は v2.7 のまま 100% 維持
  *
  * @history
+ *   - v2.7 (Refactor Phase RF12): ソロ通常面限定シークレットボーナス3種の集計を secret_bonus.js へ、マルチ対戦専用ルール一式を multi_match.js へ委譲してスリム化
  *   - v2.6 (Phase G3): 案B2（奥側ヒンジ開閉木製ドア）に合わせて敵全滅開錠瞬間およびデバッグ全滅開錠時のパーティクル色をエメラルド緑（0x34d399）からクラシック暖金（0xfef08a）へ統一
  *   - v2.5 (Phase F8): ソロ通常面限定シークレットボーナス3種（RETRO PAD: 誘爆6回 OR 炸裂18発 / DEV STAR: レンガ無破壊3体撃破 / MASTER CROWN: 全ソフトレンガ100%破壊）の条件トリガーを detonateBomb() / updateBlasts() へ統合
  *   - v2.4 (Phase C6): 敵撃破時の3Dメッシュ処理を startEnemyDeathAnimation(en.mesh) へ接続し、マルチ残り45秒以下のサドンデス・プレッシャーブロック進行（0.85s間隔・0.65s赤警告予告・決定論的追いつき整合・圧壊処理）を統合
@@ -115,8 +118,17 @@ import { NetworkManager } from './network.js?v=1';
  * 1. 内部定数・事前確保ワークバッファ（GCスパイク根絶）
  * ========================================================================== */
 
-/** 敵キャラクターの当たり判定半径 */
+/** 敵キャラクターの爆風当たり判定半径 */
 const ENEMY_HIT_RADIUS = 0.34;
+
+/** プレイヤーと敵の接触判定距離（0.56u：ボディ同士の見た目と一致・角かすり＆爆弾越し理不尽死を防止） */
+const ENEMY_CONTACT_DIST = 0.56;
+
+/** 別セル爆弾シールド保護の敵外側距離閾値（0.50u 以上外側なら爆弾が盾として機能） */
+const BOMB_SHIELD_OUTER_DIST_SQ = 0.50 * 0.50;
+
+/** 敵Uターン反転時の中心超過クランプ上限（0.14u：瞬間ワープ違和感防止＆爆弾非重なり） */
+const ENEMY_UTURN_OFFSET_CLAMP = 0.14;
 
 /** 爆風セルの当たり判定半幅（1.0u マスよりわずかに絞り角かすり理不尽死を防止） */
 const BLAST_HIT_HALF = 0.41;
@@ -693,7 +705,45 @@ function animateBlastMesh(bl, simTimeSec) {
 }
 
 /**
- * 継続中の全十字爆風を更新（敵撃破＆連鎖倍率＆2拍子演出・DEV STAR 判定・対人自己判定主義プレイヤー被弾・初代実機4段階キレ＆26Hz反転アニメ＆プール返却）
+ * ミス／ゲームオーバー余韻中に当たり判定を一切行わず、残存爆風を自然等速（1.0x）で燃え尽きさせプールへ返却する
+ * （main.js の phase === 'miss' / 'gameover' 描画分岐から呼び出し、爆風凍結バグを解消）
+ * @param {number} dt 秒（描画経過時間）
+ */
+export function updateBlastsVisualOnly(dt) {
+  if (entities.blasts.length === 0) return;
+
+  const safeDt = clamp(safeFinite(dt, 0), 0, 0.05);
+  if (safeDt <= 0) return;
+
+  const baseSimSec = safeFinite(gameState.simTimeSec, 0);
+
+  for (let i = entities.blasts.length - 1; i >= 0; i--) {
+    const bl = entities.blasts[i];
+    if (!bl || !bl.alive) {
+      if (bl && bl.mesh) releaseBlastMesh(bl.mesh);
+      swapRemoveAt(entities.blasts, i);
+      continue;
+    }
+
+    bl.life -= safeDt;
+    if (bl.life <= 0) {
+      bl.alive = false;
+      if (bl.mesh) {
+        releaseBlastMesh(bl.mesh);
+        bl.mesh = null;
+      }
+      swapRemoveAt(entities.blasts, i);
+      continue;
+    }
+
+    const maxLife = Math.max(0.01, safeFinite(bl.maxLife, BLAST_DURATION_SEC));
+    const elapsed = Math.max(0, maxLife - safeFinite(bl.life, 0));
+    animateBlastMesh(bl, baseSimSec + elapsed);
+  }
+}
+
+/**
+ * 継続中の全十字爆風を更新（敵撃破＆連鎖倍率＆自然2拍子演出・DEV STAR 判定・対人自己判定主義プレイヤー被弾・初代実機4段階キレ＆26Hz反転アニメ＆プール返却）
  * @param {number} dt 秒
  * @param {boolean} isMulti
  * @param {boolean} isMultiGuest
@@ -734,21 +784,18 @@ function updateBlasts(dt, isMulti, isMultiGuest) {
           en.lastHitBlastSeq = bl.blastSeq;
           en.alive = false;
           const ex = en.x;
-          const ey = Math.max(0.4, en.y + 0.45);
           const ez = en.z;
           const baseScore = en.score || 100;
           const isDoorPenalty = Boolean(en.fromDoorPenalty);
           const enemyMeta = ENEMY_META[en.type];
           const colorHex = enemyMeta ? enemyMeta.bodyHex : 0xf97316;
 
+          // 消滅時の既存粒子1回へ演出を集約するため、撃破 0.00s 目の過剰粒子は出さず colorHex を委譲
           if (en.mesh) {
-            startEnemyDeathAnimation(en.mesh);
+            startEnemyDeathAnimation(en.mesh, colorHex);
             en.mesh = null;
           }
           swapRemoveAt(entities.enemies, e);
-
-          spawnParticles(ex, ey, ez, colorHex, 14, 5.4);
-          spawnParticles(ex, ey, ez, 0xfef08a, 8, 4.8);
 
           if (!isMulti && isDoorPenalty && stageRuntime.doorBonusScoreCount >= DOOR_BONUS_ENEMY_SCORE_CAP) {
             sound.playEnemyKill(1);
@@ -825,6 +872,40 @@ function resolveNearestChaseTarget(en, isMulti) {
     }
   }
   return best || player;
+}
+
+/**
+ * 自機（またはCPU）と敵が別セルにおり、自機セルまたは両者の中間セルに生存爆弾が存在し、
+ * 敵が爆弾中心から 0.50u 以上外側にいる場合に「爆弾シールド」として接触保護を返す
+ * ※同一セル内へ敵が進入済みの場合は false（後出し無敵ズル完全不可）
+ * @param {object} actor
+ * @param {object} en
+ * @returns {boolean}
+ */
+function isProtectedByBombShield(actor, en) {
+  if (!actor || !en || entities.bombs.length === 0) return false;
+  if (actor.col === en.col && actor.row === en.row) return false;
+
+  const hasMidCell =
+    (actor.col === en.col && Math.abs(actor.row - en.row) === 2) ||
+    (actor.row === en.row && Math.abs(actor.col - en.col) === 2);
+  const midCol = hasMidCell ? ((actor.col + en.col) >> 1) : -1;
+  const midRow = hasMidCell ? ((actor.row + en.row) >> 1) : -1;
+
+  for (let i = 0; i < entities.bombs.length; i++) {
+    const b = entities.bombs[i];
+    if (!b || !b.alive) continue;
+    const onActorCell = b.col === actor.col && b.row === actor.row;
+    const onMidCell = hasMidCell && b.col === midCol && b.row === midRow;
+    if (!onActorCell && !onMidCell) continue;
+
+    const dx = en.x - b.x;
+    const dz = en.z - b.z;
+    if ((dx * dx + dz * dz) >= BOMB_SHIELD_OUTER_DIST_SQ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -935,8 +1016,7 @@ function updateEnemies(dt, isMulti, isMultiGuest) {
   const rows = stageRuntime.rows || (isMulti ? 19 : 25);
   const t = gameState.simTimeSec;
   const lp = getLocalPlayer();
-  const hitDist = PLAYER_RADIUS + ENEMY_HIT_RADIUS - 0.04;
-  const hitDistSq = hitDist * hitDist;
+  const hitDistSq = ENEMY_CONTACT_DIST * ENEMY_CONTACT_DIST;
 
   for (let i = entities.enemies.length - 1; i >= 0; i--) {
     const en = entities.enemies[i];
@@ -951,7 +1031,7 @@ function updateEnemies(dt, isMulti, isMultiGuest) {
       if (lp && lp.alive && !lp.isDead) {
         const dx = lp.x - en.x;
         const dz = lp.z - en.z;
-        if ((dx * dx + dz * dz) < hitDistSq) {
+        if ((dx * dx + dz * dz) < hitDistSq && !isProtectedByBombShield(lp, en)) {
           hurtPlayerSlot(lp.slot, 'enemy', -1);
           if (gameState.phase !== 'playing') return;
         }
@@ -982,17 +1062,34 @@ function updateEnemies(dt, isMulti, isMultiGuest) {
     const nextRow = curRow + dir.dr;
     const nextBlocked = isCellBlockedForActor(nextCol, nextRow, _enemyMoveOpts);
 
-    // 現在セル中心を通過するか判定
+    // 現在セル中心との距離および進行方向への進出量（正＝中心超過して次セル側へ乗り出し）
     const toCenterX = centerX - en.x;
     const toCenterZ = centerZ - en.z;
     const distToCenter = Math.hypot(toCenterX, toCenterZ);
+    const forwardOffset = (en.x - centerX) * dir.dc + (en.z - centerZ) * dir.dr;
 
-    if (nextBlocked && distToCenter <= step + 0.04) {
-      // 行き止まり・壁・爆弾の手前中心で確実に方向転換
-      en.x = centerX;
-      en.z = centerZ;
-      en.dirIdx = chooseEnemyNextDirection(en, curCol, curRow, true, isMulti);
+    if (nextBlocked && forwardOffset >= -(step + 0.04)) {
+      // 行き止まり・壁・直前設置爆弾の手前（または中心超過済み）で確実に方向転換（爆弾すり抜け 0%）
+      const prevDirIdx = en.dirIdx;
+      const nextDirIdx = chooseEnemyNextDirection(en, curCol, curRow, true, isMulti);
+      en.dirIdx = nextDirIdx;
       en.decisionCooldown = 0.16;
+
+      if (nextDirIdx === (prevDirIdx ^ 1)) {
+        // Uターン反転時：最大 0.14u へ滑らかクランプ押し戻し（瞬間ワープ違和感ゼロ＆爆弾非重なり）
+        const clampedOffset = Math.min(forwardOffset, ENEMY_UTURN_OFFSET_CLAMP);
+        if (dir.dc !== 0) {
+          en.x = centerX + dir.dc * clampedOffset;
+          en.z = expLerp(en.z, centerZ, 18, dt);
+        } else {
+          en.z = centerZ + dir.dr * clampedOffset;
+          en.x = expLerp(en.x, centerX, 18, dt);
+        }
+      } else {
+        // 直交方向転換時：通路中心へ整列して角めり込みゼロ化
+        en.x = centerX;
+        en.z = centerZ;
+      }
     } else if (!nextBlocked && distToCenter <= step + 0.02 && en.decisionCooldown <= 0) {
       // 交差点のセル中心通過時に確率で方向転換
       en.x = centerX;
@@ -1061,11 +1158,11 @@ function updateEnemies(dt, isMulti, isMultiGuest) {
       }
     }
 
-    // ローカル自機との接触判定（ボーナス面・無敵中はノーダメージ通過）
+    // ローカル自機との接触判定（ボーナス面・無敵中はノーダメージ通過・別セル爆弾シールド保護付き）
     if (lp && lp.alive && !lp.isDead) {
       const dx = lp.x - en.x;
       const dz = lp.z - en.z;
-      if ((dx * dx + dz * dz) < hitDistSq) {
+      if ((dx * dx + dz * dz) < hitDistSq && !isProtectedByBombShield(lp, en)) {
         if (isMulti) {
           hurtPlayerSlot(lp.slot, 'enemy', -1);
         } else {
@@ -1082,7 +1179,7 @@ function updateEnemies(dt, isMulti, isMultiGuest) {
         if (!cpu || !cpu.active || !cpu.isAI || !cpu.alive || cpu.isDead) continue;
         const dx = cpu.x - en.x;
         const dz = cpu.z - en.z;
-        if ((dx * dx + dz * dz) < hitDistSq) {
+        if ((dx * dx + dz * dz) < hitDistSq && !isProtectedByBombShield(cpu, en)) {
           hurtPlayerSlot(s, 'enemy', -1);
           if (gameState.phase !== 'playing') return;
         }

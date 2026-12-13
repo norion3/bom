@@ -1,13 +1,14 @@
 /**
  * camera.js
- * @version v2.3 (Telephoto Miniature Camera FOV 24deg & 64deg Framing, 95% Width Fit & Zoom Distance Alignment - Phase S2)
+ * @version v2.4 (Miss/GameOver 62-Deg Elevation & Back-Fall Centroid +0.28u Look Shift - Phase N3)
  * @changes
- *   - constants.js (v2.5) の望遠箱庭カメラ仕様（CAMERA_FOV = 24、CAMERA_ELEVATION_DEG = 64）に合わせて、getCameraFraming() の距離クランプ上限を 56.0 → 120.0 へ拡張し、左右余白と右下ボタン干渉を両立する横幅 95% フィット（HORIZONTAL_FIT_RATIO = 0.95）を適用
- *   - 望遠化（tan(19.5°)/tan(12°) ≒ 1.666倍）による演出ズーム時のドアップ見切れを防ぐため、クリア／ボーナス／ED クローズアップ距離を clamp(baseDist * 0.36, 13.5, 22.5)、ミス／ゲームオーバー距離を clamp(baseDist * 0.38, 14.2, 23.5) へ光学整合
- *   - 望遠カメラ距離（約 54〜64u）での盤面霧没を防止するため、snapCameraToStage() および updateCamera() のフォグ距離・遠クリップ面下限を fog.near >= 110 / fog.far >= 190 / camera.far >= 220 へ整合
- *   - 上記望遠箱庭カメラ整合およびヘッダー来歴以外の5回反復3D透視ソルバー・スロット不変ローカル自機追従・シェイク減衰・getVisibleZBounds・projectWorldToScreen は v2.2 のまま 100% 維持
+ *   - ミス／ゲームオーバー演出ズームの仰角 FAIL_ELEV_RAD を 48度 → 62度 へ引き上げ、手前ハード壁（高さ 0.68u）による遮蔽長を 0.362u へ縮小して後ろ倒れ＆バラバラ全身の手前ブロック遮蔽 0.00u を保証
+ *   - updateCamera() のミス／ゲームオーバー演出クローズアップ距離を clamp(baseDist * 0.38, 14.2, 23.5) → clamp(baseDist * 0.38, 15.0, 23.5) へ調整
+ *   - 現行の逆向き注視バグ（desiredLookZ = pz + 0.25 固定）を解消し、lp.rotY から算出した背中方向ベクトル (-Math.sin(rotY), -Math.cos(rotY)) へ +0.28u 注視＆カメラ基準位置をシフトすることで、北・東・西・南どの空き通路へ後ろ倒れしてもバラバラ全身の重心を画面中央へ自動収容
+ *   - 上記ミス／ゲームオーバー演出ズーム調整およびヘッダー来歴以外の64度望遠箱庭フレーミング・95%横幅フィット・フォグ＆far整合・クリア演出ズーム・シェイク減衰・getVisibleZBounds・projectWorldToScreen は v2.3 のまま 100% 維持
  *
  * @history
+ *   - v2.3 (Phase S2): 望遠箱庭カメラ仕様（FOV 24° × 仰角 64°）に合わせて距離クランプ上限を 56.0 → 120.0 へ拡張・横幅 95% フィット・遠方フォグ／camera.far 整合・クリア／ミス演出ズーム距離の FOV 24° 整合を実施
  *   - v2.2 (Phase C5): 57度仰角および 0.68u ハード壁高さに合わせて WALL_TOP_Y: 0.84 → 0.68、BOARD_EDGE_EXTRA: 0.22 → 0.08、PLAYABLE_PAD_SIDE_PX: 4 → 2 へ最適化
  *   - v2.1 (Phase V4): 循環参照ゼロの resolveLocalPlayer() を追加し、縦スクロール追従対象およびクリア／ミス演出ズーム対象を Slot 0 固定から p.isLocal 基準のスロット不変ローカル自機へ修正
  *   - v2.0 (Phase 9): 縦型スクロールボンバーマン用 68度下端基準5回反復3D透視ソルバー・上方向先行注視縦スクロール追従・演出ズーム・getVisibleZBounds・ゼロアロケーション3D→2D投影を実装
@@ -46,9 +47,9 @@ const ELEV_RAD = THREE.MathUtils.degToRad(CAMERA_ELEVATION_DEG);
 const SIN_ELEV = Math.sin(ELEV_RAD);
 const COS_ELEV = Math.cos(ELEV_RAD);
 
-/** 演出ズーム時（クリア／ミス・ゲームオーバー）の仰角（ロボット正面表情がよく見える角度） */
+/** 演出ズーム時（クリア：44度 / ミス・ゲームオーバー：62度で手前ブロック遮蔽0.00u）の仰角 */
 const CLEAR_ELEV_RAD = THREE.MathUtils.degToRad(44);
-const FAIL_ELEV_RAD = THREE.MathUtils.degToRad(48);
+const FAIL_ELEV_RAD = THREE.MathUtils.degToRad(62);
 
 /** 盤面3D境界の物理基準値（外周壁 0.68u ＋ 最小土台縁込み） */
 const BOARD_EDGE_EXTRA = 0.08;
@@ -401,18 +402,22 @@ export function updateCamera(dt) {
   }
 
   // --------------------------------------------------------------------------
-  // B) ミス ／ ゲームオーバー演出クローズアップ（FOV 24度整合）
+  // B) ミス ／ ゲームオーバー演出クローズアップ（仰角62度・倒れ先重心 +0.28u 自動収容）
   // --------------------------------------------------------------------------
   if (phase === 'miss' || phase === 'gameover') {
     const lp = resolveLocalPlayer();
     const px = clamp(safeFinite(lp.x, 0), -4.0, 4.0);
     const pz = safeFinite(lp.z, 0);
-    const failDist = clamp(baseDist * 0.38, 14.2, 23.5);
-    const desiredCamX = px;
-    const desiredCamY = failDist * Math.sin(FAIL_ELEV_RAD) + 0.4;
-    const desiredCamZ = pz + failDist * Math.cos(FAIL_ELEV_RAD);
+    const rotY = safeFinite(lp.rotY, 0);
+    const fallDirX = -Math.sin(rotY);
+    const fallDirZ = -Math.cos(rotY);
+    const failDist = clamp(baseDist * 0.38, 15.0, 23.5);
+    const desiredLookX = clamp(px + fallDirX * 0.28, -4.2, 4.2);
     const desiredLookY = 0.30;
-    const desiredLookZ = pz + 0.25;
+    const desiredLookZ = pz + fallDirZ * 0.28;
+    const desiredCamX = desiredLookX;
+    const desiredCamY = failDist * Math.sin(FAIL_ELEV_RAD) + 0.4;
+    const desiredCamZ = desiredLookZ + failDist * Math.cos(FAIL_ELEV_RAD);
 
     const kPos = expSmoothFactor(4.8, safeDt);
     const kLook = expSmoothFactor(5.6, safeDt);
@@ -421,7 +426,7 @@ export function updateCamera(dt) {
     camState.camY += (desiredCamY - camState.camY) * kPos;
     camState.camZ += (desiredCamZ - camState.camZ) * kPos;
 
-    camState.lookX += (px - camState.lookX) * kLook;
+    camState.lookX += (desiredLookX - camState.lookX) * kLook;
     camState.lookY += (desiredLookY - camState.lookY) * kLook;
     camState.lookZ += (desiredLookZ - camState.lookZ) * kLook;
 

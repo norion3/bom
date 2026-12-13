@@ -1,20 +1,32 @@
 /**
  * presentation.js
- * @version v2.0 (Vertical Bomberman 14-Clip & 3-Morph Presentation, Shuffle-Bag Celebrations & Afterglow Animations - Phase 10)
+ * @version v2.1 (Smart Fall-Direction Solver for Preserved Death Anim, Natural-Speed Blast Delay & Removal of Overhead Miss/GameOver Text - Phase N6)
  * @changes
- *   - 旧タワー演出（ボス拉致・100m崩落合流・オープニング）を縦型スクロールボンバーマン専用演出へ刷新（境界連続禁止シャッフルバッグ drawFromShuffleBag()・hasAnimClip()・sessionId 自己修復ライフサイクルガードは完全継承）
- *   - robo_model.glb 全14モーション（Idle/Walking/Running/Punch/Jump/WalkJump/Wave/Yes/No/Dance/ThumbsUp/Sitting/Standing/Death）および頭部3種表情モーフ（Angry/Surprised/Sad）の統合制御を実装
- *   - プレイ中の状況連動モーフ評価（爆弾至近警告で Surprised、残り時間切迫/ポンタン出現/高危険敵接近で Angry、被弾で Sad）および設置・アイテム取得・誤爆時の瞬間リアクション通知 API を実装
- *   - ステージ開始（Standing/Wave）・ボーナス面開始演出・ステージクリア／ボーナス終了／50面エンディングのシャッフルバッグ祝福2段コンボ＆英語メッセージ演出・ミス／ゲームオーバー余韻崩れ落ち演出を X-Z 縦スクロール平面（カメラ正面 rotY = 0）へ最適化
+ *   - ミス／ゲームオーバー演出（initMissPresentation）からロボット視界を遮っていた頭上フローティングテキスト（MISS! / GAME OVER）を完全撤去
+ *   - robo_model.glb 既存の Death（後ろ倒れ＋パーツがバラバラになる動き）を最大限に活かす Smart Fall-Direction Solver（resolveSafeDeathFallPose）を実装：stageRuntime.grid を参照して北→東/西（2マス先優先）→南の順で空き通路を自動選択し、通路中心センタリング＋前寄りシフト（空き 0.14u / 壁 0.10u）でブロックめり込み 0.000u を保証（四方完全封鎖時のみ Death 開始時に y = 0.62 へ安全リフト）
+ *   - 爆風早回しなしの自然等速（1.0x）と同期する動的ディレイ（0.18〜0.42s）を導入：第1拍（間）は Idle ＋ Surprised で空き倒れ方向へ滑らか向き合わせ＆センタリングし、周囲爆風が自然に消え切るタイミングで第2拍の Death（後ろ倒れ＆バラバラ・Sad モーフ）を発動（player.x / player.y / player.z / player.rotY を同期更新し camera.js v2.4 の背中方向 +0.28u 重心注視と完全連動）
+ *   - ヘッダーへ @history 来歴セクションを追加（上記ミス／ゲームオーバー演出刷新以外の14モーション＆3モーフ制御・祝福シャッフルバッグ・タイトル待機・クリア／ボーナス／50面エンディング演出は v2.0 のまま 100% 維持）
+ *
+ * @history
+ *   - v2.0 (Phase 10): 縦型スクロールボンバーマン専用の全14モーション＆3表情モーフ統合制御・境界連続禁止シャッフルバッグ祝福2段コンボ・各種余韻アニメーション管理を実装
  *
  * Tier 3 演出モジュール：全14モーション＆3表情モーフ統合・祝福コンボ・各種余韻アニメーション管理（循環参照ゼロ）
  */
 
 import {
   BOMB_WARN_SEC,
+  CELL_TYPE,
   clamp,
   safeFinite
 } from './constants.js?v=1';
+
+import {
+  gridToWorldX,
+  gridToWorldZ,
+  worldToGridCol,
+  worldToGridRow,
+  gridIndex
+} from './stages.js?v=1';
 
 import {
   gameState,
@@ -116,6 +128,14 @@ const DANGER_BOMB_DIST_SQ = 1.55 * 1.55;
 /** 敵至近距離で Angry モーフを発火させる二乗距離閾値（2.20u） */
 const DANGER_ENEMY_DIST_SQ = 2.20 * 2.20;
 
+/** ミス／ゲームオーバー演出の等速爆風同期ディレイ範囲＆四方封鎖時天面リフト定数 */
+const MISS_DEATH_MIN_DELAY_SEC = 0.18;
+const MISS_DEATH_MAX_DELAY_SEC = 0.42;
+const MISS_NEAR_BLAST_DIST_SQ = 1.65 * 1.65;
+const MISS_FRONT_SHIFT_OPEN = 0.14;
+const MISS_FRONT_SHIFT_WALL = 0.10;
+const MISS_BOXED_IN_LIFT_Y = 0.62;
+
 /* ============================================================================
  * 2. モジュール内部ステート（永続シャッフルバッグ ＋ 一時演出ステート）
  * ========================================================================== */
@@ -152,7 +172,13 @@ const afterglowAnimState = {
   elapsed: 0,
   sparkTimer: 0,
   deathStarted: false,
-  quipSent: false
+  quipSent: false,
+  isGameOver: false,
+  deathDelaySec: MISS_DEATH_MIN_DELAY_SEC,
+  targetX: 0,
+  targetZ: 0,
+  targetRotY: 0,
+  liftOnDeath: false
 };
 
 /** 自己修復ライフサイクルガード（gameState.sessionId 一本化で即リトライ／ワープも 100% 検知） */
@@ -184,6 +210,12 @@ function resetTransientStates() {
   afterglowAnimState.sparkTimer = 0;
   afterglowAnimState.deathStarted = false;
   afterglowAnimState.quipSent = false;
+  afterglowAnimState.isGameOver = false;
+  afterglowAnimState.deathDelaySec = MISS_DEATH_MIN_DELAY_SEC;
+  afterglowAnimState.targetX = 0;
+  afterglowAnimState.targetZ = 0;
+  afterglowAnimState.targetRotY = 0;
+  afterglowAnimState.liftOnDeath = false;
 }
 
 /**
@@ -580,6 +612,123 @@ function updateClearGestureSequence(dt) {
  * ========================================================================== */
 
 /**
+ * 指定グリッド座標が後ろ倒れ先として空いているか判定する内部ヘルパー
+ * @param {number} col
+ * @param {number} row
+ * @param {number} cols
+ * @param {number} rows
+ * @returns {boolean}
+ */
+function isCellEmptyForFall(col, row, cols, rows) {
+  if (col <= 0 || col >= cols - 1 || row <= 0 || row >= rows - 1) return false;
+  return stageRuntime.grid[gridIndex(col, row, cols)] === CELL_TYPE.EMPTY;
+}
+
+/**
+ * Smart Fall-Direction Solver：被弾位置から後ろ倒れ＆バラバラ（Death）が一切ブロックに隠れない
+ * 安全な倒れ方向（北→東/西→南・四方封鎖時のみ天面リフト）と通路内センタリング目標座標を算出する
+ */
+function resolveSafeDeathFallPose() {
+  const cols = stageRuntime.cols || 11;
+  const rows = stageRuntime.rows || 35;
+  const px = safeFinite(player.x, 0);
+  const pz = safeFinite(player.z, 0);
+  const col = worldToGridCol(px, cols);
+  const row = worldToGridRow(pz, rows);
+  const centerX = gridToWorldX(col, cols);
+  const centerZ = gridToWorldZ(row, rows);
+
+  const openNorth = isCellEmptyForFall(col, row - 1, cols, rows);
+  const openEast = isCellEmptyForFall(col + 1, row, cols, rows);
+  const openWest = isCellEmptyForFall(col - 1, row, cols, rows);
+  const openSouth = isCellEmptyForFall(col, row + 1, cols, rows);
+
+  let fallDirX = 0;
+  let fallDirZ = -1;
+  let targetRotY = 0;
+  let liftOnDeath = false;
+
+  if (openNorth) {
+    // 第1優先：北（-Z）が空いていればカメラ正面顔（rotY = 0）のまま北へ後ろ倒れ＆バラバラ
+    fallDirX = 0;
+    fallDirZ = -1;
+    targetRotY = 0;
+  } else if (openEast || openWest) {
+    // 第2優先：東（+X）または西（-X）の横空き通路へ展開（両方空きなら2マス先まで広い側を優先）
+    let chooseEast = openEast;
+    if (openEast && openWest) {
+      const openEast2 = isCellEmptyForFall(col + 2, row, cols, rows);
+      const openWest2 = isCellEmptyForFall(col - 2, row, cols, rows);
+      if (openEast2 !== openWest2) {
+        chooseEast = openEast2;
+      } else {
+        chooseEast = px <= centerX;
+      }
+    }
+    if (chooseEast) {
+      fallDirX = 1;
+      fallDirZ = 0;
+      targetRotY = -Math.PI * 0.5;
+    } else {
+      fallDirX = -1;
+      fallDirZ = 0;
+      targetRotY = Math.PI * 0.5;
+    }
+  } else if (openSouth) {
+    // 第3優先：南（+Z）空き通路へ倒れ、手前遮蔽ゼロで全パーツ丸見え
+    fallDirX = 0;
+    fallDirZ = 1;
+    targetRotY = Math.PI;
+  } else {
+    // 極限フォールバック（壁通過中に四方すべて壁/レンガ封鎖）：天面リフトで埋もれを完全回避
+    fallDirX = 0;
+    fallDirZ = -1;
+    targetRotY = 0;
+    liftOnDeath = true;
+  }
+
+  let targetX = centerX;
+  let targetZ = centerZ;
+  if (!liftOnDeath) {
+    const frontOpen = isCellEmptyForFall(col - fallDirX, row - fallDirZ, cols, rows);
+    const frontShift = frontOpen ? MISS_FRONT_SHIFT_OPEN : MISS_FRONT_SHIFT_WALL;
+    targetX = centerX - fallDirX * frontShift;
+    targetZ = centerZ - fallDirZ * frontShift;
+  }
+
+  afterglowAnimState.targetX = targetX;
+  afterglowAnimState.targetZ = targetZ;
+  afterglowAnimState.targetRotY = targetRotY;
+  afterglowAnimState.liftOnDeath = liftOnDeath;
+}
+
+/**
+ * 被弾瞬間の自機周辺爆風（等速 1.0x 収束）の最大残り寿命から、Death 発動ディレイ（0.18〜0.42s）を算出する
+ * @returns {number}
+ */
+function resolveDeathDelayFromNearbyBlasts() {
+  const px = safeFinite(player.x, 0);
+  const pz = safeFinite(player.z, 0);
+  let maxRemain = 0;
+
+  for (let i = 0; i < entities.blasts.length; i++) {
+    const bl = entities.blasts[i];
+    if (!bl || !bl.alive) continue;
+    const dx = bl.x - px;
+    const dz = bl.z - pz;
+    if ((dx * dx + dz * dz) <= MISS_NEAR_BLAST_DIST_SQ) {
+      const life = safeFinite(bl.life, 0);
+      if (life > maxRemain) maxRemain = life;
+    }
+  }
+
+  if (maxRemain <= 0.01) {
+    return MISS_DEATH_MIN_DELAY_SEC;
+  }
+  return clamp(maxRemain, MISS_DEATH_MIN_DELAY_SEC, MISS_DEATH_MAX_DELAY_SEC);
+}
+
+/**
  * ステージクリア余韻演出を初期化
  */
 export function initStageClearPresentation() {
@@ -591,6 +740,7 @@ export function initStageClearPresentation() {
 
   if (world3D.playerGroup) {
     world3D.playerGroup.visible = true;
+    world3D.playerGroup.rotation.x = 0;
     world3D.playerGroup.rotation.z = 0;
   }
   if (world3D.playerAnim) {
@@ -618,6 +768,7 @@ export function initBonusClearPresentation() {
 
   if (world3D.playerGroup) {
     world3D.playerGroup.visible = true;
+    world3D.playerGroup.rotation.x = 0;
     world3D.playerGroup.rotation.z = 0;
   }
   if (world3D.playerAnim) {
@@ -643,6 +794,7 @@ export function initEndingPresentation() {
 
   if (world3D.playerGroup) {
     world3D.playerGroup.visible = true;
+    world3D.playerGroup.rotation.x = 0;
     world3D.playerGroup.rotation.z = 0;
   }
   if (world3D.playerAnim) {
@@ -695,6 +847,9 @@ export function updateClearPresentation(dt) {
 
 /**
  * ミス（残機あり）およびゲームオーバー（残機0）余韻演出を初期化
+ * - 頭上フローティングテキスト（MISS! / GAME OVER）は完全撤去し、視界100%クリアでロボット自身の動きを見せる
+ * - 第1拍（0.18〜0.42s の間）：等速爆風が自然に消え切るまで Idle ＋ Surprised で空き倒れ方向へ整列
+ * - 第2拍（爆風消滅直後）：既存の Death（後ろ倒れ＋バラバラ）を空き通路方向へ発動
  * @param {boolean} [isGameOver=false]
  */
 export function initMissPresentation(isGameOver = false) {
@@ -703,9 +858,18 @@ export function initMissPresentation(isGameOver = false) {
   afterglowAnimState.sparkTimer = 0;
   afterglowAnimState.deathStarted = false;
   afterglowAnimState.quipSent = false;
+  afterglowAnimState.isGameOver = Boolean(isGameOver);
+  afterglowAnimState.deathDelaySec = resolveDeathDelayFromNearbyBlasts();
+
+  resolveSafeDeathFallPose();
+
+  player.y = 0;
 
   if (world3D.playerGroup) {
     world3D.playerGroup.visible = true;
+    world3D.playerGroup.rotation.x = 0;
+    world3D.playerGroup.rotation.z = 0;
+    world3D.playerGroup.position.set(safeFinite(player.x, 0), 0, safeFinite(player.z, 0));
   }
   if (world3D.playerAura) {
     world3D.playerAura.visible = false;
@@ -713,23 +877,17 @@ export function initMissPresentation(isGameOver = false) {
 
   const anim = world3D.playerAnim;
   if (anim) {
-    anim.setMorph('Sad', 1.0);
-    if (hasAnimClip(anim, 'Death')) {
-      anim.play('Death', { loop: THREE.LoopOnce, timeScale: isGameOver ? 0.85 : 1.05, fade: 0.06, force: true });
-      afterglowAnimState.deathStarted = true;
-    } else if (hasAnimClip(anim, 'Sitting')) {
-      anim.play('Sitting', { loop: THREE.LoopOnce, timeScale: 1.0, fade: 0.06, force: true });
-      afterglowAnimState.deathStarted = true;
-    }
+    player.morphState = 'surprised';
+    anim.setMorph('Surprised', 1.0);
+    anim.play('Idle', { loop: THREE.LoopRepeat, timeScale: 1.0, fade: 0.05, force: true });
   }
 
   spawnParticles(player.x, 0.50, player.z, 0xf43f5e, 18, 5.2);
   spawnParticles(player.x, 0.50, player.z, 0xfbbf24, 12, 4.6);
-  enqueueFloatText(player.x, 1.30, player.z, isGameOver ? 'GAME OVER' : 'MISS!', 'rose');
 }
 
 /**
- * ミス ／ ゲームオーバー余韻中のプレイヤー崩れ落ち演出更新
+ * ミス ／ ゲームオーバー余韻中の更新（空き通路センタリング・動的ディレイ後の Death 後ろ倒れ＆バラバラ発動）
  * @param {number} dt 秒
  */
 export function updateMissPresentation(dt) {
@@ -737,16 +895,41 @@ export function updateMissPresentation(dt) {
   ensureLifecycleSync();
   afterglowAnimState.elapsed += safeDt;
 
+  // 通路中心センタリング＋安全な空き倒れ方向へ滑らか補間（camera.js の背中重心注視と自動連動）
+  player.x = expLerp(safeFinite(player.x, 0), afterglowAnimState.targetX, 12, safeDt);
+  player.z = expLerp(safeFinite(player.z, 0), afterglowAnimState.targetZ, 12, safeDt);
+  player.rotY = expLerpAngle(safeFinite(player.rotY, 0), afterglowAnimState.targetRotY, 14, safeDt);
+
+  // 第2拍：等速爆風が自然に消え切るタイミングで既存 Death（後ろ倒れ＆バラバラ）を発動
+  if (!afterglowAnimState.deathStarted && afterglowAnimState.elapsed >= afterglowAnimState.deathDelaySec) {
+    afterglowAnimState.deathStarted = true;
+    const anim = world3D.playerAnim;
+    if (anim) {
+      player.morphState = 'sad';
+      anim.setMorph('Sad', 1.0);
+      if (hasAnimClip(anim, 'Death')) {
+        anim.play('Death', { loop: THREE.LoopOnce, timeScale: 1.05, fade: 0.06, force: true });
+      } else if (hasAnimClip(anim, 'Sitting')) {
+        anim.play('Sitting', { loop: THREE.LoopOnce, timeScale: 1.0, fade: 0.06, force: true });
+      }
+    }
+  }
+
+  // 四方完全封鎖時のみ Death 開始と同時にブロック天面（y = 0.62）へリフトして埋もれを回避
+  const desiredY = (afterglowAnimState.deathStarted && afterglowAnimState.liftOnDeath)
+    ? MISS_BOXED_IN_LIFT_Y
+    : 0;
+  player.y = expLerp(safeFinite(player.y, 0), desiredY, 16, safeDt);
+
   const pg = world3D.playerGroup;
   if (!pg) return;
 
   pg.visible = true;
-  pg.position.set(safeFinite(player.x, 0), 0, safeFinite(player.z, 0));
-  // カメラ手前側へ少し顔を向けて崩れ落ちる表情を見せる
-  pg.rotation.y = expLerpAngle(pg.rotation.y, 0.25, 6, safeDt);
+  pg.position.set(player.x, player.y, player.z);
+  pg.rotation.y = player.rotY;
 
-  // フォールバックモデル使用時はコテンと横へ倒れる
-  if (!world3D.playerAnim) {
-    pg.rotation.z = expLerp(pg.rotation.z, Math.PI * 0.45, 7, safeDt);
+  // フォールバックモデル使用時は Death 発動後に安全方向へ後ろ倒れする
+  if (!world3D.playerAnim && afterglowAnimState.deathStarted) {
+    pg.rotation.x = expLerp(pg.rotation.x, -Math.PI * 0.46, 8, safeDt);
   }
 }
