@@ -1,12 +1,12 @@
 /**
  * style.js
- * @version v2.5 (Expanded HUD Score Area & 7-Digit Full-Number .is-long Auto-Fit Style - Phase N7)
+ * @version v2.6 (Floating Virtual Joystick Semi-Transparent Active Opacity 0.72 - Phase Q6)
  * @changes
- *   - 9,999,999（7桁）まで単位 K なしのフル生数字を全機種で折り返し・重なりゼロ表示するため、.hud-bar のパディング・ギャップ（padding: 0 10px → 0 8px、gap: 6px → 4px）および左バッジ群（.hud-left gap: 6px → 4px、#hud-stage padding: 2px 6px → 2px 5px / letter-spacing: 0.04em → 0.02em、#hud-power-mini gap: 5px → 4px）をスリム化して中央 #hud-score-wrap の表示領域を最大限確保
- *   - #hud-score へ min-width: 78px; text-align: center; を設定し、7桁以上（>= 1,000,000）表示時のみ dom_ui.js (Phase N8) から差分付与する #hud-score.is-long（font-size: 13.5px; letter-spacing: 0;）スタイルを追加
- *   - 上記上段 HUD 得点表示領域最適化およびヘッダー来歴以外の全本編UIスタイル（iOS WebKit完全マスク・ステージバナー・弾幕・フリー位置仮想ジョグ・固定A/Bボタン・ユーティリティドック・ボトムシートメニュー・開始/ソロ/マルチ1〜4位リザルトモーダル・端末サイズ別 @media）は v2.4 のまま 100% 維持
+ *   - 画面下中央付近（DBG / MENU / 音量ボタン付近）でフローティング仮想ジョグを操作した際の視覚的なゴチャつきを軽減するため、#jog-base.is-active の不透明度を opacity: 1 → opacity: 0.72 へ調整（操作領域・タッチ判定・GPU負荷への影響ゼロ）
+ *   - 上記 #jog-base.is-active の opacity 調整およびヘッダー来歴以外の全本編UIスタイル（上段 HUD 7桁フル表示領域最適化・iOS WebKit完全マスク・ステージバナー・弾幕・固定A/Bボタン・ユーティリティドック・ボトムシートメニュー・開始/ソロ/マルチ1〜4位リザルトモーダル・端末サイズ別 @media）は v2.5 のまま 100% 維持
  *
  * @history
+ *   - v2.5 (Phase N7): 9,999,999（7桁）まで単位 K なしのフル生数字を表示するため、.hud-bar・左バッジ群をスリム化して中央 #hud-score-wrap 領域を最大確保し、#hud-score の min-width: 78px および 7桁以上用 #hud-score.is-long スタイルを追加
  *   - v2.4 (Phase V7): #controls-deck を justify-content: flex-end へ変更し、固定 #jog-zone CSS を撤去して画面全域フリー位置フローティング仮想ジョグ（#floating-jog-layer / #jog-base / #jog-knob）へ刷新
  *   - v2.3 (Phase U6): 不要となった上下オフスクリーン方向マーカー CSS および上段右 30FPS 縦型ミニレーダー CSS を完全撤去
  *   - v2.2 (Refactor Phase R3): debug_tools.js 移設分のデバッグ CSS および lobby_ui.js 移設分の EntryShield / ロビー / 待機室 CSS を除去し、本編UI＋マルチ1〜4位リザルト専用へスリム化
@@ -525,7 +525,7 @@ html, body {
 }
 
 #jog-base.is-active {
-  opacity: 1;
+  opacity: 0.72;
 }
 
 #jog-base::before {

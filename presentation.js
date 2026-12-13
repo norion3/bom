@@ -1,13 +1,13 @@
 /**
  * presentation.js
- * @version v2.1 (Smart Fall-Direction Solver for Preserved Death Anim, Natural-Speed Blast Delay & Removal of Overhead Miss/GameOver Text - Phase N6)
+ * @version v2.2 (Mesh-Only First-Beat Hit Flinch Shake & Subtle Tilt with Zero Camera Jitter - Phase Q5)
  * @changes
- *   - ミス／ゲームオーバー演出（initMissPresentation）からロボット視界を遮っていた頭上フローティングテキスト（MISS! / GAME OVER）を完全撤去
- *   - robo_model.glb 既存の Death（後ろ倒れ＋パーツがバラバラになる動き）を最大限に活かす Smart Fall-Direction Solver（resolveSafeDeathFallPose）を実装：stageRuntime.grid を参照して北→東/西（2マス先優先）→南の順で空き通路を自動選択し、通路中心センタリング＋前寄りシフト（空き 0.14u / 壁 0.10u）でブロックめり込み 0.000u を保証（四方完全封鎖時のみ Death 開始時に y = 0.62 へ安全リフト）
- *   - 爆風早回しなしの自然等速（1.0x）と同期する動的ディレイ（0.18〜0.42s）を導入：第1拍（間）は Idle ＋ Surprised で空き倒れ方向へ滑らか向き合わせ＆センタリングし、周囲爆風が自然に消え切るタイミングで第2拍の Death（後ろ倒れ＆バラバラ・Sad モーフ）を発動（player.x / player.y / player.z / player.rotY を同期更新し camera.js v2.4 の背中方向 +0.28u 重心注視と完全連動）
- *   - ヘッダーへ @history 来歴セクションを追加（上記ミス／ゲームオーバー演出刷新以外の14モーション＆3モーフ制御・祝福シャッフルバッグ・タイトル待機・クリア／ボーナス／50面エンディング演出は v2.0 のまま 100% 維持）
+ *   - 自機被弾第1拍（爆風消滅待ちの 0.00〜0.22s）の棒立ち感を解消するため、論理座標 player.x / player.z を一切揺らさず描画メッシュ（pg.position / pg.rotation.x）のみへ減衰ビクッ震え（±0.028u）と一瞬の軽い仰け反り（最大 -0.14 rad → 自動 0 復帰）を適用
+ *   - No モーション等の別クリップ切替は行わず Idle ＋ Surprised を維持し、deathDelaySec = 0.18s〜0.42s の全ケースでポーズ飛び 0・カメラガタつき 0px のまま第2拍の既存 Death（後ろ倒れ＆バラバラ）へ滑らかに接続
+ *   - 上記第1拍ビクッ描画オフセットおよびヘッダー来歴以外の Smart Fall-Direction Solver・等速爆風同期ディレイ・頭上テキスト撤去・全14モーション＆3表情モーフ制御・祝福シャッフルバッグ・タイトル待機・クリア／ボーナス／50面エンディング演出は v2.1 のまま 100% 維持
  *
  * @history
+ *   - v2.1 (Phase N6): ミス／ゲームオーバー時の頭上フローティングテキストを完全撤去し、既存 Death（後ろ倒れ＋バラバラ）を最大活用する Smart Fall-Direction Solver および等速爆風同期ディレイ（0.18〜0.42s）を実装
  *   - v2.0 (Phase 10): 縦型スクロールボンバーマン専用の全14モーション＆3表情モーフ統合制御・境界連続禁止シャッフルバッグ祝福2段コンボ・各種余韻アニメーション管理を実装
  *
  * Tier 3 演出モジュール：全14モーション＆3表情モーフ統合・祝福コンボ・各種余韻アニメーション管理（循環参照ゼロ）
@@ -128,13 +128,16 @@ const DANGER_BOMB_DIST_SQ = 1.55 * 1.55;
 /** 敵至近距離で Angry モーフを発火させる二乗距離閾値（2.20u） */
 const DANGER_ENEMY_DIST_SQ = 2.20 * 2.20;
 
-/** ミス／ゲームオーバー演出の等速爆風同期ディレイ範囲＆四方封鎖時天面リフト定数 */
+/** ミス／ゲームオーバー演出の等速爆風同期ディレイ範囲＆四方封鎖時天面リフト＆第1拍ビクッ反応定数 */
 const MISS_DEATH_MIN_DELAY_SEC = 0.18;
 const MISS_DEATH_MAX_DELAY_SEC = 0.42;
 const MISS_NEAR_BLAST_DIST_SQ = 1.65 * 1.65;
 const MISS_FRONT_SHIFT_OPEN = 0.14;
 const MISS_FRONT_SHIFT_WALL = 0.10;
 const MISS_BOXED_IN_LIFT_Y = 0.62;
+const MISS_HIT_FLINCH_SEC = 0.22;
+const MISS_HIT_SHAKE_AMP = 0.028;
+const MISS_HIT_TILT_RAD = -0.14;
 
 /* ============================================================================
  * 2. モジュール内部ステート（永続シャッフルバッグ ＋ 一時演出ステート）
@@ -848,7 +851,7 @@ export function updateClearPresentation(dt) {
 /**
  * ミス（残機あり）およびゲームオーバー（残機0）余韻演出を初期化
  * - 頭上フローティングテキスト（MISS! / GAME OVER）は完全撤去し、視界100%クリアでロボット自身の動きを見せる
- * - 第1拍（0.18〜0.42s の間）：等速爆風が自然に消え切るまで Idle ＋ Surprised で空き倒れ方向へ整列
+ * - 第1拍（0.18〜0.42s の間）：等速爆風が自然に消え切るまで Idle ＋ Surprised で空き倒れ方向へ整列＋描画メッシュ限定ビクッ反応
  * - 第2拍（爆風消滅直後）：既存の Death（後ろ倒れ＋バラバラ）を空き通路方向へ発動
  * @param {boolean} [isGameOver=false]
  */
@@ -887,7 +890,7 @@ export function initMissPresentation(isGameOver = false) {
 }
 
 /**
- * ミス ／ ゲームオーバー余韻中の更新（空き通路センタリング・動的ディレイ後の Death 後ろ倒れ＆バラバラ発動）
+ * ミス ／ ゲームオーバー余韻中の更新（空き通路センタリング・第1拍ビクッ描画オフセット・動的ディレイ後の Death 後ろ倒れ＆バラバラ発動）
  * @param {number} dt 秒
  */
 export function updateMissPresentation(dt) {
@@ -895,7 +898,7 @@ export function updateMissPresentation(dt) {
   ensureLifecycleSync();
   afterglowAnimState.elapsed += safeDt;
 
-  // 通路中心センタリング＋安全な空き倒れ方向へ滑らか補間（camera.js の背中重心注視と自動連動）
+  // 通路中心センタリング＋安全な空き倒れ方向へ滑らか補間（論理座標は一切揺らさず camera.js の背中重心注視ガタつき 0px）
   player.x = expLerp(safeFinite(player.x, 0), afterglowAnimState.targetX, 12, safeDt);
   player.z = expLerp(safeFinite(player.z, 0), afterglowAnimState.targetZ, 12, safeDt);
   player.rotY = expLerpAngle(safeFinite(player.rotY, 0), afterglowAnimState.targetRotY, 14, safeDt);
@@ -924,12 +927,32 @@ export function updateMissPresentation(dt) {
   const pg = world3D.playerGroup;
   if (!pg) return;
 
+  // 第1拍初動（0.00〜0.22s）のみ描画メッシュへ減衰ビクッ震え（±0.028u）と軽い仰け反り（最大 -0.14 rad）を適用
+  const inFlinch = !afterglowAnimState.deathStarted && afterglowAnimState.elapsed < MISS_HIT_FLINCH_SEC;
+  let shakeX = 0;
+  let shakeZ = 0;
+  if (inFlinch) {
+    const flinchRatio = clamp(1.0 - afterglowAnimState.elapsed / MISS_HIT_FLINCH_SEC, 0, 1);
+    shakeX = Math.sin(afterglowAnimState.elapsed * 92.0) * MISS_HIT_SHAKE_AMP * flinchRatio;
+    shakeZ = Math.cos(afterglowAnimState.elapsed * 78.0) * (MISS_HIT_SHAKE_AMP * 0.72) * flinchRatio;
+  }
+
   pg.visible = true;
-  pg.position.set(player.x, player.y, player.z);
+  pg.position.set(player.x + shakeX, player.y, player.z + shakeZ);
   pg.rotation.y = player.rotY;
 
-  // フォールバックモデル使用時は Death 発動後に安全方向へ後ろ倒れする
-  if (!world3D.playerAnim && afterglowAnimState.deathStarted) {
+  if (world3D.playerAnim) {
+    const targetTiltX = inFlinch
+      ? MISS_HIT_TILT_RAD * Math.sin(clamp(afterglowAnimState.elapsed / MISS_HIT_FLINCH_SEC, 0, 1) * Math.PI)
+      : 0;
+    pg.rotation.x = expLerp(pg.rotation.x, targetTiltX, 24, safeDt);
+  } else if (afterglowAnimState.deathStarted) {
+    // フォールバックモデル使用時は Death 発動後に安全方向へ後ろ倒れする
     pg.rotation.x = expLerp(pg.rotation.x, -Math.PI * 0.46, 8, safeDt);
+  } else {
+    const targetTiltX = inFlinch
+      ? MISS_HIT_TILT_RAD * Math.sin(clamp(afterglowAnimState.elapsed / MISS_HIT_FLINCH_SEC, 0, 1) * Math.PI)
+      : 0;
+    pg.rotation.x = expLerp(pg.rotation.x, targetTiltX, 24, safeDt);
   }
 }

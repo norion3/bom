@@ -1,12 +1,12 @@
 /**
  * actor_meshes.js
- * @version v1.0 (Cute 8-Type Enemy Mesh Factory, 4-Color Robot Tinting, Slim Oval Aura & 3-Morph AnimController - Refactor Phase RF5)
+ * @version v1.2 (Shared Enemy Hit-Shock Flash Material getEnemyShockMaterial - Phase Q3)
  * @changes
- *   - materials.js (v2.6) からかわいいマスコット敵キャラクター全8種メッシュ工場（addCuteMascotEyes / createEnemyMesh）を独立モジュールへ新規分離
- *   - materials.js (v2.6) から無改造 3D ロボット補助機能一式（getAuraMaterial / createPlayerAuraMesh［縦長スリム楕円フィット］ / createFallbackRobot / classifyRobotMaterial / paintRobotMaterialInPlace / tintRobotModel / applyRobotColor / 3種モーフ対応 AnimController）を独立モジュールへ新規分離
- *   - materials.js の共有ジオメトリ・共有マテリアルキャッシュ（THREE / sharedMaterialsSet / getSharedGeometry / getSharedBoxGeo / getSharedStandardMat / getSharedBasicMat）へ片方向接続し、循環参照ゼロ・ロジック100%同一を維持（純粋構造リファクタリング）
+ *   - 敵撃破ヒット時のボディ白フラッシュ用共有マテリアル getEnemyShockMaterial() を 1 関数のみ export 追加（getSharedBasicMat 経由で sharedMaterialsSet へ自動登録・disposeHierarchy 保護・同種敵への色汚染ゼロ・enemy-body 単体スワップ前提で目玉塗り潰しゼロ）
+ *   - 上記 getEnemyShockMaterial() 追加およびヘッダー来歴以外の addCuteMascotEyes()・敵キャラクター全8種メッシュ工場・無改造4色ロボット着色・スリム楕円オーラ・フォールバックロボット・3モーフ AnimController は v1.1 のまま 100% 維持
  *
  * @history
+ *   - v1.1 (Phase N2): addCuteMascotEyes() で左右の目パーツをグループ化して enemy-eye-l / enemy-eye-r 名を付与
  *   - v1.0 (Refactor Phase RF5): materials.js (v2.6) の4分割リファクタリング第3弾として、敵8種・4色ロボ・オーラ・AnimController を分離
  *
  * Tier 2 機構モジュール：敵キャラクター8種メッシュ工場・4色ロボット着色・発光オーラ・アニメーション/表情モーフ制御
@@ -34,7 +34,19 @@ import {
  * ========================================================================== */
 
 /**
- * 共通のかわいい大きな目（白目＋黒目＋ハイライト）を敵グループへ装着
+ * 敵撃破ヒット時のボディ（enemy-body）白フラッシュ専用共有マテリアルを取得
+ * （getSharedBasicMat 経由で sharedMaterialsSet 自動保護・同種敵への色汚染ゼロ・目玉塗り潰しゼロ）
+ * @returns {THREE.MeshBasicMaterial}
+ */
+export function getEnemyShockMaterial() {
+  return getSharedBasicMat('enemy_shock_white', {
+    color: 0xfffbeb,
+    transparent: false
+  });
+}
+
+/**
+ * 共通のかわいい大きな目（白目＋黒目＋ハイライト）を左右独立グループ（enemy-eye-l / enemy-eye-r）で敵グループへ装着
  * @param {THREE.Group} group
  * @param {number} [yPos=0.52]
  * @param {number} [zPos=0.31]
@@ -50,17 +62,23 @@ function addCuteMascotEyes(group, yPos = 0.52, zPos = 0.31, spread = 0.145) {
   const offsets = [-spread, spread];
   for (let i = 0; i < offsets.length; i++) {
     const ex = offsets[i];
+    const eyeGroup = new THREE.Group();
+    eyeGroup.name = i === 0 ? 'enemy-eye-l' : 'enemy-eye-r';
+    eyeGroup.position.set(ex, yPos, zPos);
+
     const ew = new THREE.Mesh(eyeWhiteGeo, whiteMat);
-    ew.position.set(ex, yPos, zPos);
-    group.add(ew);
+    ew.position.set(0, 0, 0);
+    eyeGroup.add(ew);
 
     const ep = new THREE.Mesh(eyePupilGeo, pupilMat);
-    ep.position.set(ex, yPos + 0.01, zPos + 0.068);
-    group.add(ep);
+    ep.position.set(0, 0.01, 0.068);
+    eyeGroup.add(ep);
 
     const es = new THREE.Mesh(eyeSparkGeo, whiteMat);
-    es.position.set(ex + 0.022, yPos + 0.036, zPos + 0.108);
-    group.add(es);
+    es.position.set(0.022, 0.036, 0.108);
+    eyeGroup.add(es);
+
+    group.add(eyeGroup);
   }
 }
 

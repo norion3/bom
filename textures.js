@@ -1,11 +1,13 @@
 /**
  * textures.js
- * @version v1.1 (128x128 High-Contrast Open Exit Underground Stairs Texture for Plan C - Phase S4)
+ * @version v1.2 (Integer-Aligned Symmetric 3-Row Warm-Stone Soft Brick Texture with 2px Charcoal Mortar - Phase Q2)
  * @changes
- *   - 案C（開錠時にドア板を完全収納し1マス全面をくっきり地下階段へ切替える仕様）専用の 128x128 高コントラスト地下階段テクスチャ getClassicDoorOpenStairsTexture() を export 追加（上端25%の漆黒地下入口・手前から奥へ明度を落とした5段ステップ［クリーム白→淡ゴールド→暖灰→濃灰］・太め4px濃黒段差ライン・明るい左右石壁エッジ＆ゴールド外枠・SRGBColorSpace・異方性フィルタ4x・sharedTexturesSet保護）
- *   - 上記 getClassicDoorOpenStairsTexture() 追加およびヘッダー来歴以外の Three.js 単一エントリ・共有テクスチャ保護キャッシュ・共通描画ヘルパー・既存5種テクスチャ（ハード壁・元祖シンプル3段レンガ・赤茶6パネル木製ドア・通常階段・赤警告枠）は v1.0 のまま 100% 維持
+ *   - getSoftBrickTexture() を白黒バーコード状のチカチカとアンチエイリアス滲みを根絶する 64x64 完全整数・左右対称の立体3段レンガへ刷新（外周各 1px＋内側 2px の落ち着いたチャコール目地 #3b424e・上下段 30px×2 / 中段 14px+30px+14px の完全対称配置・各レンガ上縁 1px 控えめハイライト＆下縁 1px ソフト影・ひび割れ崩壊版連動・VRAM増 0B）
+ *   - デフォルト brickHex を stages.js (v2.4) のウォームストーン灰（0xb4b0a8）へ整合
+ *   - 上記 getSoftBrickTexture() およびヘッダー来歴以外の Three.js 単一エントリ・共有テクスチャ保護キャッシュ・共通描画ヘルパー・既存5種テクスチャ（ハード壁・赤茶6パネル木製ドア・通常階段・案C 128x128 高コントラスト地下階段・赤警告枠）は v1.1 のまま 100% 維持
  *
  * @history
+ *   - v1.1 (Phase S4): 案C（開錠時100%地下階段モード）専用の 128x128 高コントラスト地下階段テクスチャ getClassicDoorOpenStairsTexture() を export 追加
  *   - v1.0 (Refactor Phase RF3): materials.js (v2.6) の4分割リファクタリング第1弾として、Three.js 単一基点・テクスチャ共有キャッシュ・地形/扉/階段/警告枠テクスチャを分離
  *
  * Tier 2 機構モジュール：Three.js 単一エントリ・共有テクスチャ保護キャッシュ・地形/扉/警告枠プロシージャルテクスチャ工場
@@ -176,49 +178,55 @@ export function getHardWallTexture(wallHex = 0x9ea8b4) {
 }
 
 /**
- * 元祖ボンバーマン準拠：シンプル・フラット3段グレーソフトレンガ用テクスチャ生成（64x64・通常／ひび割れ崩壊対応）
- * - 4辺の過剰ベベルや細かな影を撤廃し、均一な 4px くっきり黒目地＋フラット単色面＋上縁 2px の極控えめハイライトのみで構成
- * @param {number} [brickHex=0xc4c8ce]
+ * 元祖ボンバーマン準拠：完全整数・左右対称の立体3段ウォームストーンソフトレンガ用テクスチャ生成（64x64・通常／ひび割れ崩壊対応）
+ * - 外周各 1px（隣接ブロックと合算で厳密 2px）＋ 内側 2px の落ち着いたチャコール目地（#3b424e）で白黒チカチカ・滲みを根絶
+ * - 上下段 30px×2、中段 14px＋30px＋14px の完全左右対称配置＋各レンガ上縁 1px 控えめハイライト＆下縁 1px ソフト影
+ * @param {number} [brickHex=0xb4b0a8]
  * @param {boolean} [cracked=false]
  * @returns {THREE.CanvasTexture}
  */
-export function getSoftBrickTexture(brickHex = 0xc4c8ce, cracked = false) {
-  const safeHex = Number.isFinite(brickHex) ? (brickHex >>> 0) : 0xc4c8ce;
-  const key = `tex_soft_brick_simple_${safeHex}_${cracked ? 'crk' : 'norm'}`;
+export function getSoftBrickTexture(brickHex = 0xb4b0a8, cracked = false) {
+  const safeHex = Number.isFinite(brickHex) ? (brickHex >>> 0) : 0xb4b0a8;
+  const key = `tex_soft_brick_warm_${safeHex}_${cracked ? 'crk' : 'norm'}`;
   return getSharedTexture(key, () =>
     createProceduralCanvasTexture(64, (ctx, s) => {
-      const mortar = '#14181f';
-      const faceMain = cracked ? hexToCssShaded(safeHex, 1.12, 20) : hexToCssShaded(safeHex, 1.0, 0);
-      const faceHi = cracked ? '#ffffff' : hexToCssShaded(safeHex, 1.10, 12);
+      const mortar = '#3b424e';
+      const faceMain = cracked ? hexToCssShaded(safeHex, 1.14, 22) : hexToCssShaded(safeHex, 1.0, 0);
+      const faceHi = cracked ? '#fffbeb' : hexToCssShaded(safeHex, 1.06, 10);
+      const faceSh = cracked ? hexToCssShaded(safeHex, 0.90, 0) : hexToCssShaded(safeHex, 0.84, 0);
 
-      // 均一な濃黒目地ベース（隣接ブロック境界も含め厳密 4px 目地）
+      // 落ち着いたチャコール目地ベース（外周各 1px・内側目地 2px の厳密整数グリッド）
       ctx.fillStyle = mortar;
       ctx.fillRect(0, 0, s, s);
 
-      // 元祖FC版そのままの3段違いレンガ配列（上段2枚・中段3枚・下段2枚・全目地 4px）
+      // 完全整数・上下左右対称の3段違いレンガ配列（縦: 1+19+2+20+2+19+1=64 / 横: 1+30+2+30+1=64, 1+14+2+30+2+14+1=64）
       const rows = [
-        { y: 2,  h: 17, cols: [[2, 28], [34, 28]] },
-        { y: 23, h: 18, cols: [[2, 12], [18, 28], [50, 12]] },
-        { y: 45, h: 17, cols: [[2, 28], [34, 28]] }
+        { y: 1,  h: 19, cols: [[1, 30], [33, 30]] },
+        { y: 22, h: 20, cols: [[1, 14], [17, 30], [49, 14]] },
+        { y: 44, h: 19, cols: [[1, 30], [33, 30]] }
       ];
 
       for (let r = 0; r < rows.length; r++) {
         const row = rows[r];
         for (let c = 0; c < row.cols.length; c++) {
           const [bx, bw] = row.cols[c];
-          // フラット単色グレー面
+          // 落ち着いたウォームストーン単色面
           ctx.fillStyle = faceMain;
           ctx.fillRect(bx, row.y, bw, row.h);
 
-          // 上縁のみの控えめな 2px ハイライト1本（白ギラつき・ゴチャつきゼロ）
+          // 上縁 1px 控えめハイライト（白飛びゼロ）
           ctx.fillStyle = faceHi;
-          ctx.fillRect(bx, row.y, bw, 2);
+          ctx.fillRect(bx, row.y, bw, 1);
+
+          // 下縁 1px ソフト影（目地との自然な立体段差）
+          ctx.fillStyle = faceSh;
+          ctx.fillRect(bx, row.y + row.h - 1, bw, 1);
         }
       }
 
       // ひび割れ崩壊フェーズ用の亀裂＆フラッシュオーバーレイ
       if (cracked) {
-        ctx.strokeStyle = '#0f172a';
+        ctx.strokeStyle = '#1e293b';
         ctx.lineWidth = 3;
         ctx.beginPath();
         ctx.moveTo(10, 6);

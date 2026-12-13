@@ -1,13 +1,15 @@
 /**
  * world_fx.js
- * @version v1.2 (Natural Classic Enemy Death Presentation: Front-Facing 1.45x Eye-Shock Hold & Clean Shrink Vanish - Phase N4)
+ * @version v1.3 (3-Beat Zero-Swell Classic Enemy Death: 0.32s Body-Only White Flash & 1.65x Eye Shock, 0.22s Post-Blast Reveal & 0.12s Crisp 14-Particle Vanish - Phase Q4)
  * @changes
- *   - 敵撃破演出（startEnemyDeathAnimation / updateStageVisuals 2.6）を従来の大跳ね＆高速スピン縮小（0.14s+0.24s）から、新規プール・新規マテリアル不使用の自然な元祖式2拍子（合計 0.50s）へ刷新
- *   - 第1拍（0.00〜0.36s）：カメラ正面（rotY = 0）へ向き、actor_meshes.js (v1.1) の左右目グループ（enemy-eye-l / enemy-eye-r）を 1.45倍へギョッと見開いて +0.08u 微浮き静止（最初の 0.12s のみ微細震え ±0.025u）
- *   - 第2拍（0.36〜0.50s）：回転・跳ねなしでその場からスッと縮小消滅（scale 1.0 → 0.08）し、消滅瞬間に既存の emitParticles() のみで本体色＋淡黄色を計10粒（6粒＋4粒）さりげなく放出（net_handlers.js 無修正互換のため body マテリアル色からの自動取得フォールバックを実装）
- *   - 上記敵撃破演出およびヘッダー来歴以外のコンテキスト注入・案Cドア 0.18s スライド収納＆黄金 ▼ ガイド・レンガひび割れ崩壊・マルチサドンデス・シークレット3D管理・マルチ敗者ドロップ・アイテムボビング・リモコンリング・オーラ更新は v1.1 のまま 100% 維持
+ *   - actor_meshes.js (v1.2) から共有白フラッシュマテリアル getEnemyShockMaterial をインポートし、敵撃破演出（startEnemyDeathAnimation / updateStageVisuals 2.6）を膨張ゼロ・総尺 0.66s の3拍子へ刷新
+ *   - 拍1（0.00〜0.32s）：正面（rotY = 0）＋ +0.12u 微浮き ＋ 左右目（enemy-eye-l / enemy-eye-r）を 1.65倍へギョッと見開き ＋ 微震え（±0.030u）＋ enemy-body のみ 75ms 周期白点滅（生存中の同種敵への色汚染ゼロ・目玉塗り潰しゼロ）
+ *   - 拍2（0.32〜0.54s）：等速爆風（0.45s）の収束〜消滅に合わせて元の体色へ戻し、1.65倍のギョッと驚き顔をクッキリ見せつつ生き物らしいぷるっと小揺れ（scale 1.04 ⇔ 0.96・膨張なし）
+ *   - 拍3（0.54〜0.66s）：膨張ゼロのままその場でキュッと縮小消滅（scale 1.0 → 0.15）し、消滅瞬間に既存 emitParticles() で本体色 8粒＋淡黄 6粒（計 14粒）を放射（clearStageFx() 解放時・終了時の元マテリアル復元も徹底）
+ *   - 上記敵撃破演出およびヘッダー来歴以外のコンテキスト注入・案Cドア 0.18s スライド収納＆黄金 ▼ ガイド・レンガひび割れ崩壊・マルチサドンデス・シークレット3D管理・マルチ敗者ドロップ・アイテムボビング・リモコンリング・オーラ更新は v1.2 のまま 100% 維持
  *
  * @history
+ *   - v1.2 (Phase N4): 敵撃破演出を正面 1.45倍目見開き静止（0.36s）→ スッと縮小消滅（0.14s）の自然2拍子（計 0.50s）へ刷新
  *   - v1.1 (Phase S7): updateStageVisuals() の出口の扉更新を案C（0.18s 奥側スライド収納→完全非表示／再封印時スライド復帰・黒縁取り黄金 ▼ ガイド y=0.68..0.80 ボビング・控えめな黄金光の粒）へ刷新
  *   - v1.0 (Refactor Phase RF7): world.js (v2.5) の2分割リファクタリング第1弾として、動的ビジュアル演出・サドンデスギミック・シークレット3D管理・マルチ敗者ドロップを分離
  *
@@ -53,7 +55,8 @@ import {
 } from './materials.js?v=1';
 
 import {
-  getAuraMaterial
+  getAuraMaterial,
+  getEnemyShockMaterial
 } from './actor_meshes.js?v=1';
 
 /* ============================================================================
@@ -87,10 +90,11 @@ export function bindWorldFxContext(ctx = {}) {
 
 /** 短期演出＆サドンデス プレッシャーブロック・案C扉アニメ管理定数・ステート（clearStageFx() で全冪等クリア） */
 const BRICK_CRUMBLE_DURATION_SEC = 0.24;
-const ENEMY_DEATH_SHOCK_SEC = 0.36;
-const ENEMY_DEATH_SHAKE_SEC = 0.12;
-const ENEMY_DEATH_VANISH_SEC = 0.14;
-const ENEMY_DEATH_DURATION_SEC = ENEMY_DEATH_SHOCK_SEC + ENEMY_DEATH_VANISH_SEC;
+const ENEMY_DEATH_HIT_SEC = 0.32;
+const ENEMY_DEATH_HOLD_SEC = 0.22;
+const ENEMY_DEATH_VANISH_SEC = 0.12;
+const ENEMY_DEATH_DURATION_SEC = ENEMY_DEATH_HIT_SEC + ENEMY_DEATH_HOLD_SEC + ENEMY_DEATH_VANISH_SEC;
+const ENEMY_DEATH_FLASH_INTERVAL_SEC = 0.075;
 const PRESSURE_DROP_START_Y = 6.5;
 const PRESSURE_DROP_DURATION_SEC = 0.18;
 const DOOR_SLIDE_DURATION_SEC = 0.18;
@@ -99,7 +103,7 @@ const DOOR_GUIDE_BOB_AMP = 0.06;
 const DOOR_SPARKLE_INTERVAL_SEC = 0.42;
 
 const crumblingBricks = [];            // { mesh, x, z, life, maxLife }
-const dyingEnemyAnims = [];            // { mesh, startX, startY, startZ, baseScale, colorHex, elapsed, maxLife }
+const dyingEnemyAnims = [];            // { mesh, bodyMesh, origBodyMat, startX, startY, startZ, baseScale, colorHex, elapsed, maxLife }
 const pressureWarningsMap = new Map(); // cellIdx -> THREE.Mesh
 const pressureBlocksMap = new Map();   // cellIdx -> THREE.Group
 const fallingPressureBlocks = [];      // { mesh, x, z, elapsed, duration, wallHex }
@@ -163,7 +167,7 @@ function removeMeshSafe(mesh) {
  * ========================================================================== */
 
 /**
- * 崩壊中レンガ・敵やられ2拍子演出・シークレットボーナス3D参照・サドンデス警告枠＆落下ブロックを
+ * 崩壊中レンガ・敵やられ3拍子演出・シークレットボーナス3D参照・サドンデス警告枠＆落下ブロックを
  * すべて安全解放・インプレース空化する（clearStageWorld() 冒頭から呼び出し）
  */
 export function clearStageFx() {
@@ -178,10 +182,16 @@ export function clearStageFx() {
   }
   crumblingBricks.length = 0;
 
-  // 2) 敵やられ2拍子演出の確実解放
+  // 2) 敵やられ3拍子演出の確実解放（スワップ中の bodyMesh を元マテリアルへ戻してから破棄）
   for (let i = 0; i < dyingEnemyAnims.length; i++) {
     const item = dyingEnemyAnims[i];
-    if (item && item.mesh) {
+    if (!item) continue;
+    if (item.bodyMesh && item.origBodyMat) {
+      item.bodyMesh.material = item.origBodyMat;
+    }
+    item.bodyMesh = null;
+    item.origBodyMat = null;
+    if (item.mesh) {
       if (item.mesh.parent) item.mesh.parent.remove(item.mesh);
       disposeHierarchy(item.mesh);
       item.mesh = null;
@@ -238,7 +248,7 @@ export function restoreSecretBonusAfterContextRestore() {
 }
 
 /* ============================================================================
- * 3. ソフトレンガ崩壊・敵やられ2拍子・マルチサドンデス プレッシャーブロック管理
+ * 3. ソフトレンガ崩壊・敵やられ3拍子・マルチサドンデス プレッシャーブロック管理
  * ========================================================================== */
 
 /**
@@ -281,7 +291,7 @@ export function destroySoftBrickVisual(col, row) {
 }
 
 /**
- * 撃破された敵キャラクターの3Dメッシュを「0.36s 正面ギョッと目見開き（1.45倍）静止 → 0.14s スッと縮小消滅＆既存粒子1回（計 0.50s）」の自然な元祖演出へ移行
+ * 撃破された敵キャラクターの3Dメッシュを「拍1 (0.32s): 正面＋1.65倍ギョッ目見開き＆body白点滅 → 拍2 (0.22s): 爆風晴れギョッ顔見せ＆ぷるっと小揺れ → 拍3 (0.12s): 膨張ゼロ縮小消滅＆14粒放射（計 0.66s）」へ移行
  * ※論理配列 entities.enemies からは即時除外済みのため当たり判定・扉開錠への遅延はゼロ
  * @param {object|null|undefined} mesh
  * @param {number} [colorHex] 消滅時パーティクル用の本体色（省略時は enemy-body マテリアル色から自動解決）
@@ -295,22 +305,25 @@ export function startEnemyDeathAnimation(mesh, colorHex) {
   mesh.visible = true;
   mesh.rotation.set(0, 0, 0);
 
-  // 左右の目グループ（enemy-eye-l / enemy-eye-r）を 1.45倍へギョッと見開く
+  // 左右の目グループ（enemy-eye-l / enemy-eye-r）を 1.65倍へギョッと見開く
   const eyeL = typeof mesh.getObjectByName === 'function' ? mesh.getObjectByName('enemy-eye-l') : null;
   const eyeR = typeof mesh.getObjectByName === 'function' ? mesh.getObjectByName('enemy-eye-r') : null;
-  if (eyeL) eyeL.scale.setScalar(1.45);
-  if (eyeR) eyeR.scale.setScalar(1.45);
+  if (eyeL) eyeL.scale.setScalar(1.65);
+  if (eyeR) eyeR.scale.setScalar(1.65);
+
+  // ボディ単体参照＆元マテリアルを保存（共有白フラッシュスワップ時に目玉を塗り潰さず・同種敵の色を汚染しない）
+  const bodyMesh = typeof mesh.getObjectByName === 'function' ? mesh.getObjectByName('enemy-body') : null;
+  const origBodyMat = bodyMesh ? bodyMesh.material : null;
 
   let resolvedColorHex = Number.isFinite(colorHex) ? (colorHex >>> 0) : 0xf97316;
-  if (!Number.isFinite(colorHex) && typeof mesh.getObjectByName === 'function') {
-    const body = mesh.getObjectByName('enemy-body');
-    if (body && body.material && body.material.color && typeof body.material.color.getHex === 'function') {
-      resolvedColorHex = body.material.color.getHex();
-    }
+  if (!Number.isFinite(colorHex) && origBodyMat && origBodyMat.color && typeof origBodyMat.color.getHex === 'function') {
+    resolvedColorHex = origBodyMat.color.getHex();
   }
 
   dyingEnemyAnims.push({
     mesh,
+    bodyMesh,
+    origBodyMat,
     startX: safeFinite(mesh.position.x, 0),
     startY: safeFinite(mesh.position.y, 0),
     startZ: safeFinite(mesh.position.z, 0),
@@ -546,8 +559,8 @@ export function dropDefeatedPlayerItems(victimSlot) {
 
 /**
  * 扉ドア板 0.18s 奥側スライド収納＆黄金 ▼ ガイド（案C）・正面固定アイテム＆シークレットパネルボビング・
- * ソフトレンガひび割れ崩壊・敵やられ自然ギョッと2拍子（0.36s正面見開き→0.14sスッと消滅）・プレッシャーブロック予告＆落下・
- * リモコンターゲットリング・プレイヤー発光オーラを秒ベースで滑らかに更新する
+ * ソフトレンガひび割れ崩壊・敵やられ3拍子（0.32s白点滅→0.22s爆風晴れギョッ顔→0.12s縮小＆14粒放射）・
+ * プレッシャーブロック予告＆落下・リモコンターゲットリング・プレイヤー発光オーラを秒ベースで滑らかに更新する
  * @param {number} dt 秒
  * @param {number} simTimeSec 仮想時計（秒）
  */
@@ -689,14 +702,22 @@ export function updateStageVisuals(dt, simTimeSec) {
     }
   }
 
-  // 2.6) 敵やられ自然2拍子演出更新（前半 0.36s: 正面ギョッと目見開き静止＋初動 0.12s 微細震え → 後半 0.14s: スッと縮小消滅＆既存粒子1回）
+  // 2.6) 敵やられ膨張ゼロ3拍子演出更新（拍1 0.32s: 白点滅＆微震え → 拍2 0.22s: 爆風晴れギョッ顔＆ぷるっと小揺れ → 拍3 0.12s: 縮小消滅＆14粒放射）
+  const shockMat = dyingEnemyAnims.length > 0 ? getEnemyShockMaterial() : null;
+  const holdEndSec = ENEMY_DEATH_HIT_SEC + ENEMY_DEATH_HOLD_SEC;
+
   for (let i = dyingEnemyAnims.length - 1; i >= 0; i--) {
     const de = dyingEnemyAnims[i];
     de.elapsed += safeDt;
     if (de.elapsed >= de.maxLife) {
-      const ey = Math.max(0.35, de.startY + 0.42);
-      emitParticles(de.startX, ey, de.startZ, de.colorHex || 0xf97316, 6, 4.2);
-      emitParticles(de.startX, ey, de.startZ, 0xfef08a, 4, 3.8);
+      const ey = Math.max(0.35, de.startY + 0.44);
+      emitParticles(de.startX, ey, de.startZ, de.colorHex || 0xf97316, 8, 5.4);
+      emitParticles(de.startX, ey, de.startZ, 0xfef08a, 6, 4.6);
+      if (de.bodyMesh && de.origBodyMat) {
+        de.bodyMesh.material = de.origBodyMat;
+      }
+      de.bodyMesh = null;
+      de.origBodyMat = null;
       if (de.mesh) {
         removeMeshSafe(de.mesh);
         de.mesh = null;
@@ -704,24 +725,39 @@ export function updateStageVisuals(dt, simTimeSec) {
       swapRemoveAt(dyingEnemyAnims, i);
       continue;
     }
+
     if (de.mesh) {
       de.mesh.rotation.set(0, 0, 0);
-      if (de.elapsed < ENEMY_DEATH_SHOCK_SEC) {
-        // 第1拍（0.00〜0.36s）：正面ギョッと見開き静止（最初の 0.12s のみ微細震え ±0.025u・爆風越しに見やすい +0.08u 微浮き）
+
+      if (de.elapsed < ENEMY_DEATH_HIT_SEC) {
+        // 拍1（0.00〜0.32s）：正面＋+0.12u浮き＋微震え（±0.030u）＋enemy-body のみ 75ms 周期白点滅
         const liftU = clamp(de.elapsed / 0.08, 0, 1);
-        let vibX = 0;
-        let vibZ = 0;
-        if (de.elapsed < ENEMY_DEATH_SHAKE_SEC) {
-          vibX = Math.sin(de.elapsed * 95.0) * 0.025;
-          vibZ = Math.cos(de.elapsed * 83.0) * 0.018;
-        }
-        de.mesh.position.set(de.startX + vibX, de.startY + 0.08 * liftU, de.startZ + vibZ);
+        const vibX = Math.sin(de.elapsed * 95.0) * 0.030;
+        const vibZ = Math.cos(de.elapsed * 83.0) * 0.022;
+        de.mesh.position.set(de.startX + vibX, de.startY + 0.12 * liftU, de.startZ + vibZ);
         de.mesh.scale.setScalar(de.baseScale);
+
+        if (de.bodyMesh && de.origBodyMat && shockMat) {
+          const flashOn = (Math.floor(de.elapsed / ENEMY_DEATH_FLASH_INTERVAL_SEC) % 2) === 0;
+          de.bodyMesh.material = flashOn ? shockMat : de.origBodyMat;
+        }
+      } else if (de.elapsed < holdEndSec) {
+        // 拍2（0.32〜0.54s）：元の体色へ戻し、爆風晴れ後の 1.65倍ギョッ顔見せ＆ぷるっと小揺れ（1.04 ⇔ 0.96）
+        if (de.bodyMesh && de.origBodyMat && de.bodyMesh.material !== de.origBodyMat) {
+          de.bodyMesh.material = de.origBodyMat;
+        }
+        const u = clamp((de.elapsed - ENEMY_DEATH_HIT_SEC) / ENEMY_DEATH_HOLD_SEC, 0, 1);
+        const wobble = 1.0 + Math.sin(u * Math.PI * 4.0) * 0.04;
+        de.mesh.position.set(de.startX, de.startY + 0.12, de.startZ);
+        de.mesh.scale.setScalar(de.baseScale * wobble);
       } else {
-        // 第2拍（0.36〜0.50s）：回転も跳ねもせずその場でスッと縮小消滅
-        const u = clamp((de.elapsed - ENEMY_DEATH_SHOCK_SEC) / ENEMY_DEATH_VANISH_SEC, 0, 1);
-        const shrink = Math.max(0.08, 1.0 - u * 0.92);
-        de.mesh.position.set(de.startX, de.startY + 0.08, de.startZ);
+        // 拍3（0.54〜0.66s）：膨張ゼロのままその場でキュッと縮小消滅（1.0 → 0.15）
+        if (de.bodyMesh && de.origBodyMat && de.bodyMesh.material !== de.origBodyMat) {
+          de.bodyMesh.material = de.origBodyMat;
+        }
+        const u = clamp((de.elapsed - holdEndSec) / ENEMY_DEATH_VANISH_SEC, 0, 1);
+        const shrink = Math.max(0.15, 1.0 - u * 0.85);
+        de.mesh.position.set(de.startX, de.startY + 0.12, de.startZ);
         de.mesh.scale.setScalar(de.baseScale * shrink);
       }
     }
