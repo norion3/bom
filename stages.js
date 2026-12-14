@@ -1,11 +1,14 @@
 /**
  * stages.js
- * @version v2.4 (Warm-Stone Gray Soft Brick Palette for Anti-Blowout & Cool Hard-Wall Separation - Phase Q1)
+ * @version v2.5 (Loop 1 Stage 1-2 Light-User Item Relaxation: Near Primary & Mid-Stage Secondary Item Placement - Phase L1)
  * @changes
- *   - 全5テーマ（STAGE_THEMES）およびボーナス面（BONUS_THEME）のソフトブロック色 brickHex を、3点照明下で白飛びしていたライトグレー（0xc4c8ce 等）から、ハード壁（クール青灰 0x9ea8b4 等）と色温度＆明度で明確分離しつつ自然な立体陰影を回復するウォームストーン灰（0xb4b0a8 / 0xb0aea8 / 0xb8b1a4 / 0xb3aeb2 / 0xb7afa8 / 0xb6b2aa）へ是正
- *   - 上記 brickHex およびヘッダー来歴以外の全50面公式敵編成・固定アイテム・ボーナス面 11x19 固定・11x35 縦3ゾーン分散スポーン・マルチ6体構成・シークレット割当・座標変換・209bit圧縮/復元・buildPressureSpiralCells() は v2.3 のまま 100% 維持
+ *   - ライトユーザーが1・2面で火力UP・爆弾UPの気持ちよさを無理なく体験できるよう、generateStageLayout() のソロ通常面かつ1周目1・2面（mode === 'solo' && !isBonus && loopNum === 1 && (stageNum === 1 || stageNum === 2)）限定で隠しアイテム配置を緩和
+ *   - 主アイテム（1面 FIRE / 2面 BOMB）をスタート (1, rows-2) 近傍のソフトレンガへ段階フォールバック付きで優先配置（Tier 1: dist 3..6 ＆ row >= 26 → Tier 2: dist 3..9 ＆ row >= 23 → 全体）
+ *   - 補助アイテム（1面 BOMB / 2面 FIRE）を中盤のソフトレンガへ1個追加配置（Tier 1: dist 7..14 ＆ row 18..28・主アイテムから距離 >= 5 ＆ 同一行/同一列回避・扉から距離 >= 3 → 段階フォールバック）し、同時誤爆を防止しつつ2面終了時の強化達成率を大幅に改善
+ *   - 上記1周目1・2面アイテム配置緩和およびヘッダー来歴以外の3〜50面・2周目以降・ボーナス面 11x19 固定・マルチ6体＆10アイテム構成・全50面公式敵編成・ウォームストーン灰テーマ配色・縦3ゾーン分散スポーン・座標変換・209bit圧縮/復元・buildPressureSpiralCells() は v2.4 のまま 100% 維持
  *
  * @history
+ *   - v2.4 (Phase Q1): 全5テーマおよびボーナス面のソフトブロック色 brickHex を、ハード壁（クール青灰）と色温度＆明度で明確分離しつつ白飛びを解消するウォームストーン灰（0xb4b0a8 系）へ是正
  *   - v2.3 (Phase P2): 全5テーマおよびボーナス面のソフトブロック色 brickHex を真っ白系（0xdedad2 等）から落ち着いたクラシック・ライトグレー（0xc4c8ce 等）へ調整
  *   - v2.2 (Phase F2): 全50面 STAGE_ENEMY_ROSTER の初代FC公式データ100%忠実是正、ボーナス面 11x19 固定、ソロ 11x35 レンガ密度 0.28〜0.44＆扉上半分配置＆縦3ゾーン均等分散スポーン、マルチ6体最適化、getStageSecretType() を実装
  *   - v2.1 (Phase C2): 初代ボンバーマン忠実カラーテーマ刷新（深緑床・クール石柱・白灰レンガ）およびマルチ・サドンデス用決定論的螺旋座標配列ヘルパー buildPressureSpiralCells() を追加
@@ -399,6 +402,23 @@ function shuffleWithPRNG(arr, rand) {
 }
 
 /**
+ * 複数段階の候補プール配列から最初に非空となるプールを選び、決定論的 PRNG で1要素を返す
+ * @template T
+ * @param {T[][]} tiers
+ * @param {() => number} rand
+ * @returns {T|null}
+ */
+function pickFromTieredPools(tiers, rand) {
+  for (let i = 0; i < tiers.length; i++) {
+    const pool = tiers[i];
+    if (pool && pool.length > 0) {
+      return pool[Math.floor(rand() * pool.length)];
+    }
+  }
+  return null;
+}
+
+/**
  * ソロ／マルチ／ボーナス面の盤面レイアウトを決定論的に一括生成する
  * @param {{
  *   mode?: 'solo'|'multi',
@@ -511,11 +531,70 @@ export function generateStageLayout(options = {}) {
       const doorCell = doorPool[Math.floor(rand() * doorPool.length)];
       door = { col: doorCell.col, row: doorCell.row };
 
-      // 扉以外のレンガからステージ固定アイテム1個を隠す
+      // 扉以外のレンガからステージ固定アイテムを隠す
       const itemPool = placedBricks.filter((b) => b.idx !== doorCell.idx);
+      const isEarlyRelaxStage = (loopNum === 1 && (stageNum === 1 || stageNum === 2));
+
       if (itemPool.length > 0 && stageDef.itemType) {
-        const itemCell = itemPool[Math.floor(rand() * itemPool.length)];
-        hiddenItems.push({ col: itemCell.col, row: itemCell.row, type: stageDef.itemType });
+        if (isEarlyRelaxStage) {
+          // 1周目1・2面限定：ライトユーザー向け取得率緩和（手前主アイテム＋中盤補助アイテムの2個構成）
+          const startCol = playerSpawns[0].col;
+          const startRow = playerSpawns[0].row;
+          const distFromStart = (b) => Math.abs(b.col - startCol) + Math.abs(b.row - startRow);
+          const distFromDoor = (b) => Math.abs(b.col - doorCell.col) + Math.abs(b.row - doorCell.row);
+
+          // ① 主アイテム（1面 FIRE / 2面 BOMB）：スタート近傍のソフトレンガへ優先配置（3段階フォールバック）
+          const mainTier1 = itemPool.filter((b) => {
+            const d = distFromStart(b);
+            return d >= 3 && d <= 6 && b.row >= 26;
+          });
+          const mainTier2 = itemPool.filter((b) => {
+            const d = distFromStart(b);
+            return d >= 3 && d <= 9 && b.row >= 23;
+          });
+          const mainItemCell = pickFromTieredPools([mainTier1, mainTier2, itemPool], rand);
+          if (mainItemCell) {
+            hiddenItems.push({ col: mainItemCell.col, row: mainItemCell.row, type: stageDef.itemType });
+
+            // ② 補助アイテム（1面 BOMB / 2面 FIRE）：中盤ソフトレンガへ追加配置（主アイテム・扉との同時誤爆回避）
+            const subItemType = stageNum === 1 ? I.BOMB : I.FIRE;
+            const subPool = itemPool.filter((b) => b.idx !== mainItemCell.idx);
+            if (subPool.length > 0) {
+              const distFromMain = (b) => Math.abs(b.col - mainItemCell.col) + Math.abs(b.row - mainItemCell.row);
+              const notSameLineAsMain = (b) => b.col !== mainItemCell.col && b.row !== mainItemCell.row;
+
+              const subTier1 = subPool.filter((b) => {
+                const ds = distFromStart(b);
+                return (
+                  ds >= 7 && ds <= 14 &&
+                  b.row >= 18 && b.row <= 28 &&
+                  distFromMain(b) >= 5 &&
+                  notSameLineAsMain(b) &&
+                  distFromDoor(b) >= 3
+                );
+              });
+              const subTier2 = subPool.filter((b) => {
+                const ds = distFromStart(b);
+                return (
+                  ds >= 6 && ds <= 18 &&
+                  b.row >= 14 && b.row <= 30 &&
+                  distFromMain(b) >= 4 &&
+                  notSameLineAsMain(b) &&
+                  distFromDoor(b) >= 2
+                );
+              });
+              const subTier3 = subPool.filter((b) => distFromMain(b) >= 3 && notSameLineAsMain(b));
+              const subItemCell = pickFromTieredPools([subTier1, subTier2, subTier3, subPool], rand);
+              if (subItemCell) {
+                hiddenItems.push({ col: subItemCell.col, row: subItemCell.row, type: subItemType });
+              }
+            }
+          }
+        } else {
+          // 3〜50面・2周目以降：従来通りの1個ランダム配置（100%無変更）
+          const itemCell = itemPool[Math.floor(rand() * itemPool.length)];
+          hiddenItems.push({ col: itemCell.col, row: itemCell.row, type: stageDef.itemType });
+        }
       }
     } else {
       // マルチ（Stage B）：扉なし、火力/爆弾/スピード/リモコン等を均等バランスで10個隠す
