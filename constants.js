@@ -1,13 +1,12 @@
 /**
  * constants.js
- * @version v2.8 (Door/Item Trap 4-Enemy Balance, 8-Enemy Score Cap, 0.22s Sequential Spawn & 0.38s Pop-Up Grace Constants - Phase T1)
+ * @version v2.9 (High-Contrast 4-Color Robot Palette YELLOW / CYAN / PINK / PURPLE Replacing LIME - Phase C10)
  * @changes
- *   - 縦長盤面での扉／アイテム誤爆ペナルティを適正化するため、DOOR_BLAST_SPAWN_COUNT を 8 → 4 へ更新
- *   - 上記4体化に合わせて1ステージ内の扉誤爆敵スコア上限 DOOR_BONUS_ENEMY_SCORE_CAP を 10 → 8（誤爆2回×4体分）へ整合
- *   - 爆風クリア後の順次出現間隔 TRAP_SPAWN_INTERVAL_SEC = 0.22 および出現ポップアップ猶予（移動なし・接触なし・爆風無敵）TRAP_ENEMY_SPAWN_GRACE_SEC = 0.38 を追加
- *   - 上記4定数およびヘッダー来歴以外の全定数・誘爆ディレイ 0.09s・崩壊中レンガ遮蔽 0.24s・GRAVITYスコアテーブル・formatScore()・グリッド寸法・望遠箱庭カメラ定数・ロボットスケール・4色パレット・プール上限・環境判定・安全ユーティリティは v2.7 のまま 100% 維持
+ *   - 緑床との同化および YELLOW との色相近接（33°）による視認性低下を解消するため、ROBOT_COLORS の4色パレットを推奨案1（YELLOW / CYAN / PINK / PURPLE・最小色相差 67°）の高彩度カラーへ更新（3D装甲・カスタムUI・待機室・リザルト・弾幕バッジへ SSOT 自動連動）
+ *   - 上記 ROBOT_COLORS 更新およびヘッダー来歴以外の全定数・扉/アイテムトラップ4体＆0.22s/0.38s定数・誘爆ディレイ 0.09s・崩壊中レンガ遮蔽 0.24s・GRAVITYスコアテーブル・formatScore()・グリッド寸法・望遠箱庭カメラ定数・ロボットスケール・プール上限・環境判定・安全ユーティリティは v2.8 のまま 100% 維持
  *
  * @history
+ *   - v2.8 (Phase T1): 縦長盤面向けに DOOR_BLAST_SPAWN_COUNT を 8 → 4、DOOR_BONUS_ENEMY_SCORE_CAP を 10 → 8 へ更新し、TRAP_SPAWN_INTERVAL_SEC = 0.22 / TRAP_ENEMY_SPAWN_GRACE_SEC = 0.38 を追加
  *   - v2.7 (Phase B1): BOMB_CHAIN_DELAY_SEC を 0.05 → 0.09 へ更新し、崩壊中ソフトレンガの誘爆貫通遮蔽時間定数 BRICK_BLAST_BLOCK_SEC = 0.24 を追加
  *   - v2.6 (Phase N1): GRAVITYランキング向け新スコアバランス定数（敵8種 100〜1000・連鎖倍率 [1,2,3,4]・アイテム 300・クリア/タイム/ノーダメ/50面・シークレット 500〜3000）へ更新し、formatScore() を 9,999,999 まで K なしフル生数字表示へ変更
  *   - v2.5 (Phase S1): 3Dカメラ定数を望遠箱庭カメラ最適化仕様（CAMERA_FOV: 39 → 24、CAMERA_ELEVATION_DEG: 57 → 64）へ更新し、縦長画面上端の台形すぼみと1マス縮小を解消
@@ -109,43 +108,43 @@ export const MAX_PLAYERS = 4;
 /** 無改造 robo_model.glb の最大安全スケール（身長 1.25u・壁 0.68u の 1.84倍・投影面積 +30.6%・静止横半幅 0.353u < 壁隙間 0.360u・当たり判定 PLAYER_RADIUS=0.34 完全不変） */
 export const ROBOT_MODEL_SCALE = 0.280;
 
-/** 高視認性4色ロボットカラーパレット（黄・シアン・ピンク・ライム：3D装甲＆UI＆弾幕バッジ統一SSOT） */
+/** 高視認性4色ロボットカラーパレット（黄・シアン・ピンク・パープル：3D装甲＆UI＆弾幕バッジ統一SSOT） */
 export const ROBOT_COLORS = Object.freeze([
   Object.freeze({
     id: 0,
     key: 'yellow',
     label: 'YELLOW',
-    mainHex: 0xfde047,
+    mainHex: 0xf5c400,
     greyHex: 0x1d4ed8,
-    emissiveHex: 0xca8a04,
+    emissiveHex: 0xb45309,
     css: '#facc15'
   }),
   Object.freeze({
     id: 1,
     key: 'cyan',
     label: 'CYAN',
-    mainHex: 0x22d3ee,
+    mainHex: 0x06b6d4,
     greyHex: 0x0f172a,
-    emissiveHex: 0x0891b2,
+    emissiveHex: 0x0e7490,
     css: '#22d3ee'
   }),
   Object.freeze({
     id: 2,
     key: 'pink',
     label: 'PINK',
-    mainHex: 0xf43f8e,
+    mainHex: 0xec4899,
     greyHex: 0xfef08a,
     emissiveHex: 0xbe185d,
     css: '#f472b6'
   }),
   Object.freeze({
     id: 3,
-    key: 'lime',
-    label: 'LIME',
-    mainHex: 0xa3e635,
-    greyHex: 0x1e293b,
-    emissiveHex: 0x4d7c0f,
-    css: '#a3e635'
+    key: 'purple',
+    label: 'PURPLE',
+    mainHex: 0x7c3aed,
+    greyHex: 0xe9d5ff,
+    emissiveHex: 0x5b21b6,
+    css: '#a855f7'
   })
 ]);
 

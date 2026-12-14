@@ -1,13 +1,14 @@
 /**
  * materials.js
- * @version v2.8 (Plan C Full-Retract Wooden Door with 100% High-Contrast Underground Stairs, Gold Frame, Black-Outlined Gold Guide Arrow & Enlarged Item Panels - Phase S6)
+ * @version v2.9 (Classic FC Red-Hot Soft Brick Emissive Material & Stage-2 AlphaTest Cutout Shatter Material - Phase C12)
  * @changes
- *   - 出口の扉（createDoorMesh / applyDoorVisualState）を案C（完全収納＋100%地下階段モード）へ刷新：敵全滅の開錠時はドア板（door-leaf-pivot）を奥側へスライド縮小して完全非表示（visible = false・ノイズ0%＆北マス干渉0.00u）へ移行し、1マス全面へ textures.js (v1.1) の高コントラスト地下階段（getClassicDoorOpenStairsTexture）および輝くゴールド石枠（door_frame_gold_open）を適用
- *   - 開錠中のみ階段中央上空（y = 0.74 基準・北マス侵入 0.00u）へ表示される黒縁取り付き黄金逆三角ガイド（door-guide：共有2メッシュ軽量・64°カメラ正立チルト）を追加し、applyDoorVisualState() で封印（閉鎖・再封印）・開錠・WebGL復帰の全状態を枠色・階段テクスチャ・ドア収納・ガイド表示ごと一括同期
- *   - 望遠箱庭カメラとの相乗効果で視認性を最大化するため、createItemMesh() の台座を 0.80 → 0.84・上面パネルを 0.72 → 0.78 へ微拡大し、createSecretBonusMesh() の上面パネルも 0.74 → 0.78 へ統一（2メッシュ軽量構成は維持）
- *   - 上記出口の扉刷新・アイテム上面微拡大およびヘッダー来歴以外の共有キャッシュ・disposeHierarchy・パーティクル・爆弾・ターゲットリング・初代3Dギザギザ十字爆風・ハード壁・元祖シンプル3段ソフトレンガ・プレッシャーブロックは v2.7 のまま 100% 維持
+ *   - textures.js (v1.3) から崩壊段階2用の透過ドット抜き破片テクスチャ getSoftBrickShatterTexture をインポート
+ *   - getSoftBrickMaterial(brickHex, true)（getSoftBrickCrackedMaterial 互換維持）を灰色ヒビ発光から初代FC実機忠実の赤熱発光マテリアル（emissive: 0xef4444, emissiveIntensity: 0.65, roughness: 0.65）へ刷新（通常時 cracked = false は v2.8 のまま 100% 維持）
+ *   - 崩壊段階2（0.12〜0.24s）用の不透明カットアウト共有マテリアル getSoftBrickShatterMaterial()（alphaTest: 0.45, transparent: false, side: THREE.DoubleSide, emissive: 0xf97316, emissiveIntensity: 0.72・sharedMaterialsSet 自動保護・オーバードロー負荷 0）を export 追加
+ *   - 上記ソフトレンガ崩壊マテリアル刷新およびヘッダー来歴以外の共有キャッシュ・disposeHierarchy・パーティクル・爆弾・ターゲットリング・初代3Dギザギザ十字爆風・ハード壁・案C完全収納ドア＆100%地下階段・プレッシャーブロック・拡大アイテム＆シークレットパネル工場は v2.8 のまま 100% 維持
  *
  * @history
+ *   - v2.8 (Phase S6): 出口の扉を案C（完全収納＋100%高コントラスト地下階段＋ゴールド石枠＋黒縁黄金 ▼ ガイド）へ刷新し、アイテム・シークレット上面パネルを 0.78u（台座 0.84u）へ微拡大
  *   - v2.7 (Refactor Phase RF6): textures.js / item_textures.js へテクスチャ部を委譲＆互換再エクスポート維持、actor_meshes.js へ分離済みの敵8種＆4色ロボ＆AnimController を除去して4分割スリム化
  *   - v2.6 (Phase P3): 通常パワーアップ8種＆シークレット6種を 128x128 高精細フルカラーベクターアイコンへ刷新、ソフトブロックを元祖シンプル3段フラットグレーレンガへ刷新、無敵オーラを縦長スリム楕円フィットへ整合
  *   - v2.5 (Phase G1): 出口の扉から緑光柱・SFリング・緑発光を完全撤去し、初代赤茶6パネル木製ドアテクスチャ＋クラシック石造り地下階段テクスチャおよび奥側ヒンジ開閉構造（door-leaf-pivot: 0 ↔ -1.18 rad）へ刷新
@@ -38,6 +39,7 @@ import {
   markSharedTexturesForRestore,
   getHardWallTexture,
   getSoftBrickTexture,
+  getSoftBrickShatterTexture,
   getClassicDoorTexture,
   getClassicDoorStairsTexture,
   getClassicDoorOpenStairsTexture,
@@ -618,7 +620,7 @@ export function configureBlastMeshVariant(mesh, dirIdx = -1, isEnd = false) {
 }
 
 /* ============================================================================
- * 4. 初代忠実 地形（ハードブロック・1メッシュシンプル3段レンガ・案C完全収納ドア＆100%地下階段・プレッシャーブロック）
+ * 4. 初代忠実 地形（ハードブロック・1メッシュシンプル3段レンガ・赤熱崩壊＆透過ドット破片・案C完全収納ドア＆100%地下階段・プレッシャーブロック）
  * ========================================================================== */
 
 /** 案C 出口の扉：黒縁取り黄金 ▼ ガイドの基準高さ（y = 0.68..0.80 ボビング・北マス侵入 0.00u） */
@@ -677,31 +679,60 @@ export function getHardWallMaterial(wallHex = 0x9ea8b4) {
 }
 
 /**
- * 4b) 元祖シンプル3段フラットグレーソフトレンガ用共有マテリアル取得（通常／ひび割れ崩壊切替対応・マット質感）
+ * 4b) 元祖シンプル3段ソフトレンガ用共有マテリアル取得（通常マット質感 ／ 崩壊段階1 初代FC赤熱発光）
  * @param {number} [brickHex=0xc4c8ce]
  * @param {boolean} [cracked=false]
  * @returns {THREE.MeshStandardMaterial}
  */
 export function getSoftBrickMaterial(brickHex = 0xc4c8ce, cracked = false) {
   const safeHex = Number.isFinite(brickHex) ? (brickHex >>> 0) : 0xc4c8ce;
-  const suffix = cracked ? 'cracked' : 'normal';
-  return getSharedStandardMat(`classic_soft_brick_simple_${safeHex}_${suffix}`, {
+  if (cracked) {
+    return getSharedStandardMat('classic_soft_brick_redhot_v1', {
+      color: 0xffffff,
+      map: getSoftBrickTexture(safeHex, true),
+      emissive: 0xef4444,
+      emissiveIntensity: 0.65,
+      roughness: 0.65,
+      metalness: 0.02
+    });
+  }
+  return getSharedStandardMat(`classic_soft_brick_simple_${safeHex}_normal`, {
     color: 0xffffff,
-    map: getSoftBrickTexture(safeHex, cracked),
-    emissive: cracked ? 0xfffbeb : 0x000000,
-    emissiveIntensity: cracked ? 0.28 : 0.0,
+    map: getSoftBrickTexture(safeHex, false),
+    emissive: 0x000000,
+    emissiveIntensity: 0.0,
     roughness: 0.90,
     metalness: 0.02
   });
 }
 
 /**
- * 4c) ソフトレンガ崩壊アニメ用ひび割れマテリアル取得ショートカット
+ * 4c) ソフトレンガ崩壊段階1（初代FC赤熱発光）マテリアル取得ショートカット（既存呼び出し互換維持）
  * @param {number} [brickHex=0xc4c8ce]
  * @returns {THREE.MeshStandardMaterial}
  */
 export function getSoftBrickCrackedMaterial(brickHex = 0xc4c8ce) {
   return getSoftBrickMaterial(brickHex, true);
+}
+
+/**
+ * 4c-2) ソフトレンガ崩壊段階2（透過ドット抜き赤熱破片）用カットアウト共有マテリアル取得
+ * - alphaTest: 0.45 / transparent: false / side: THREE.DoubleSide により、半透明オーバードロー負荷 0 のまま
+ *   赤熱破片の隙間から下に隠れたアイテムや出口の扉が自然に透けて見える初代FC実機表現を再現
+ * @returns {THREE.MeshStandardMaterial}
+ */
+export function getSoftBrickShatterMaterial() {
+  return getSharedStandardMat('classic_soft_brick_shatter_v1', {
+    color: 0xffffff,
+    map: getSoftBrickShatterTexture(),
+    emissive: 0xf97316,
+    emissiveIntensity: 0.72,
+    alphaTest: 0.45,
+    transparent: false,
+    side: THREE.DoubleSide,
+    roughness: 0.60,
+    metalness: 0.02
+  });
 }
 
 /**

@@ -1,12 +1,13 @@
 /**
  * textures.js
- * @version v1.2 (Integer-Aligned Symmetric 3-Row Warm-Stone Soft Brick Texture with 2px Charcoal Mortar - Phase Q2)
+ * @version v1.3 (Classic FC Red-Hot Soft Brick Texture & Stage-2 Pixelated Shatter Cutout Texture - Phase C11)
  * @changes
- *   - getSoftBrickTexture() を白黒バーコード状のチカチカとアンチエイリアス滲みを根絶する 64x64 完全整数・左右対称の立体3段レンガへ刷新（外周各 1px＋内側 2px の落ち着いたチャコール目地 #3b424e・上下段 30px×2 / 中段 14px+30px+14px の完全対称配置・各レンガ上縁 1px 控えめハイライト＆下縁 1px ソフト影・ひび割れ崩壊版連動・VRAM増 0B）
- *   - デフォルト brickHex を stages.js (v2.4) のウォームストーン灰（0xb4b0a8）へ整合
- *   - 上記 getSoftBrickTexture() およびヘッダー来歴以外の Three.js 単一エントリ・共有テクスチャ保護キャッシュ・共通描画ヘルパー・既存5種テクスチャ（ハード壁・赤茶6パネル木製ドア・通常階段・案C 128x128 高コントラスト地下階段・赤警告枠）は v1.1 のまま 100% 維持
+ *   - getSoftBrickTexture(brickHex, true) の灰色ヒビ表現を完全廃止し、初代FC実機動画（1985年）忠実の「真っ赤〜赤橙に焼けた3段赤熱レンガ（段階1：灼熱濃赤茶目地 #7f1d1d・赤熱面 #ef4444 / #f97316・黄橙熱ハイライト #fde047 / #fb923c）」へ刷新（通常時 cracked = false は v1.2 のまま 100% 維持）
+ *   - 崩壊段階2（0.12〜0.24s）用の透過ドット抜き破片テクスチャ getSoftBrickShatterTexture()（64x64・NearestFilter・赤/朱/橙/黄の四角い崩れ破片＆火の粉ドット・隙間透過で下のアイテム/扉が透けるカットアウト対応・sharedTexturesSet 自動保護）を export 追加
+ *   - 上記ソフトレンガ崩壊テクスチャ刷新およびヘッダー来歴以外の Three.js 単一エントリ・共有テクスチャ保護キャッシュ・共通描画ヘルパー・既存テクスチャ（ハード壁・通常ウォームストーンソフトレンガ・赤茶6パネル木製ドア・通常階段・案C 128x128 高コントラスト地下階段・赤警告枠）は v1.2 のまま 100% 維持
  *
  * @history
+ *   - v1.2 (Phase Q2): getSoftBrickTexture() を 64x64 完全整数・左右対称の立体3段ウォームストーンレンガ（2px チャコール目地 #3b424e）へ刷新
  *   - v1.1 (Phase S4): 案C（開錠時100%地下階段モード）専用の 128x128 高コントラスト地下階段テクスチャ getClassicDoorOpenStairsTexture() を export 追加
  *   - v1.0 (Refactor Phase RF3): materials.js (v2.6) の4分割リファクタリング第1弾として、Three.js 単一基点・テクスチャ共有キャッシュ・地形/扉/階段/警告枠テクスチャを分離
  *
@@ -178,33 +179,67 @@ export function getHardWallTexture(wallHex = 0x9ea8b4) {
 }
 
 /**
- * 元祖ボンバーマン準拠：完全整数・左右対称の立体3段ウォームストーンソフトレンガ用テクスチャ生成（64x64・通常／ひび割れ崩壊対応）
- * - 外周各 1px（隣接ブロックと合算で厳密 2px）＋ 内側 2px の落ち着いたチャコール目地（#3b424e）で白黒チカチカ・滲みを根絶
- * - 上下段 30px×2、中段 14px＋30px＋14px の完全左右対称配置＋各レンガ上縁 1px 控えめハイライト＆下縁 1px ソフト影
+ * 元祖ボンバーマン準拠：完全整数・左右対称の立体3段ソフトレンガ用テクスチャ生成（64x64・通常ウォームストーン／崩壊段階1 赤熱レンガ）
+ * - 通常時（cracked = false）：外周各 1px＋内側 2px チャコール目地（#3b424e）の落ち着いたウォームストーン3段レンガ
+ * - 崩壊段階1（cracked = true）：初代FC実機動画忠実の「真っ赤〜赤橙に焼けた3段赤熱レンガ」（灼熱濃赤茶目地 #7f1d1d＋赤熱面 #ef4444/#f97316＋黄橙熱ハイライト）
  * @param {number} [brickHex=0xb4b0a8]
  * @param {boolean} [cracked=false]
  * @returns {THREE.CanvasTexture}
  */
 export function getSoftBrickTexture(brickHex = 0xb4b0a8, cracked = false) {
   const safeHex = Number.isFinite(brickHex) ? (brickHex >>> 0) : 0xb4b0a8;
-  const key = `tex_soft_brick_warm_${safeHex}_${cracked ? 'crk' : 'norm'}`;
+  const key = cracked ? 'tex_soft_brick_redhot_v1' : `tex_soft_brick_warm_${safeHex}_norm`;
   return getSharedTexture(key, () =>
     createProceduralCanvasTexture(64, (ctx, s) => {
-      const mortar = '#3b424e';
-      const faceMain = cracked ? hexToCssShaded(safeHex, 1.14, 22) : hexToCssShaded(safeHex, 1.0, 0);
-      const faceHi = cracked ? '#fffbeb' : hexToCssShaded(safeHex, 1.06, 10);
-      const faceSh = cracked ? hexToCssShaded(safeHex, 0.90, 0) : hexToCssShaded(safeHex, 0.84, 0);
-
-      // 落ち着いたチャコール目地ベース（外周各 1px・内側目地 2px の厳密整数グリッド）
-      ctx.fillStyle = mortar;
-      ctx.fillRect(0, 0, s, s);
-
       // 完全整数・上下左右対称の3段違いレンガ配列（縦: 1+19+2+20+2+19+1=64 / 横: 1+30+2+30+1=64, 1+14+2+30+2+14+1=64）
       const rows = [
         { y: 1,  h: 19, cols: [[1, 30], [33, 30]] },
         { y: 22, h: 20, cols: [[1, 14], [17, 30], [49, 14]] },
         { y: 44, h: 19, cols: [[1, 30], [33, 30]] }
       ];
+
+      if (cracked) {
+        // 初代FC実機動画忠実：真っ赤〜赤橙に焼けた3段赤熱レンガ（段階1）
+        ctx.fillStyle = '#7f1d1d';
+        ctx.fillRect(0, 0, s, s);
+
+        for (let r = 0; r < rows.length; r++) {
+          const row = rows[r];
+          for (let c = 0; c < row.cols.length; c++) {
+            const [bx, bw] = row.cols[c];
+
+            // 赤熱レッドベース面
+            ctx.fillStyle = '#ef4444';
+            ctx.fillRect(bx, row.y, bw, row.h);
+
+            // 中央の赤熱オレンジ熱帯
+            if (bw > 4 && row.h > 6) {
+              ctx.fillStyle = '#f97316';
+              ctx.fillRect(bx + 2, row.y + 3, bw - 4, row.h - 6);
+            }
+
+            // 上縁 2px 灼熱イエロー＆オレンジの熱ハイライト
+            ctx.fillStyle = '#fde047';
+            ctx.fillRect(bx, row.y, bw, 1);
+            ctx.fillStyle = '#fb923c';
+            ctx.fillRect(bx, row.y + 1, bw, 1);
+
+            // 下縁 1px 深紅シャドウ
+            ctx.fillStyle = '#b91c1c';
+            ctx.fillRect(bx, row.y + row.h - 1, bw, 1);
+          }
+        }
+        return;
+      }
+
+      const mortar = '#3b424e';
+      const faceMain = hexToCssShaded(safeHex, 1.0, 0);
+      const faceHi = hexToCssShaded(safeHex, 1.06, 10);
+      const faceSh = hexToCssShaded(safeHex, 0.84, 0);
+
+      // 落ち着いたチャコール目地ベース（外周各 1px・内側目地 2px の厳密整数グリッド）
+      ctx.fillStyle = mortar;
+      ctx.fillRect(0, 0, s, s);
 
       for (let r = 0; r < rows.length; r++) {
         const row = rows[r];
@@ -223,32 +258,70 @@ export function getSoftBrickTexture(brickHex = 0xb4b0a8, cracked = false) {
           ctx.fillRect(bx, row.y + row.h - 1, bw, 1);
         }
       }
-
-      // ひび割れ崩壊フェーズ用の亀裂＆フラッシュオーバーレイ
-      if (cracked) {
-        ctx.strokeStyle = '#1e293b';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.moveTo(10, 6);
-        ctx.lineTo(26, 22);
-        ctx.lineTo(20, 38);
-        ctx.lineTo(38, 56);
-        ctx.moveTo(52, 10);
-        ctx.lineTo(36, 28);
-        ctx.lineTo(44, 44);
-        ctx.moveTo(26, 22);
-        ctx.lineTo(44, 26);
-        ctx.stroke();
-
-        ctx.strokeStyle = 'rgba(255, 251, 235, 0.72)';
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(12, 6);
-        ctx.lineTo(28, 22);
-        ctx.lineTo(22, 38);
-        ctx.stroke();
-      }
     }, false)
+  );
+}
+
+/**
+ * 初代FC実機動画忠実：ソフトレンガ崩壊段階2用の透過ドット抜き破片テクスチャ生成（64x64・NearestFilter・カットアウト対応）
+ * - 赤・朱・橙・黄の四角い崩れ破片＆火の粉ドットを配置し、隙間を完全透過にすることで
+ *   alphaTest: 0.45 描画時に下の隠しアイテムや出口の扉が破片の隙間から自然に透けて見える
+ * @returns {THREE.CanvasTexture}
+ */
+export function getSoftBrickShatterTexture() {
+  return getSharedTexture('tex_soft_brick_shatter_64', () =>
+    createProceduralCanvasTexture(64, (ctx, s) => {
+      ctx.clearRect(0, 0, s, s);
+
+      // [x, y, w, h, mainColor, hotHighlightColor]（4pxグリッド基準の決定論的ドット破片配置）
+      const fragments = [
+        // 上段散開破片
+        [4,  3,  8, 6, '#ef4444', '#fde047'],
+        [18, 5,  6, 6, '#f97316', '#fef08a'],
+        [30, 2,  8, 5, '#dc2626', '#fb923c'],
+        [44, 5,  6, 6, '#f97316', '#fde047'],
+        [54, 4,  7, 6, '#ef4444', '#fb923c'],
+
+        // 上中段破片
+        [2,  14, 7, 7, '#f97316', '#fde047'],
+        [14, 15, 9, 7, '#ef4444', '#fef08a'],
+        [28, 13, 8, 8, '#facc15', '#ffffff'],
+        [41, 15, 9, 7, '#ef4444', '#fde047'],
+        [55, 14, 7, 7, '#dc2626', '#fb923c'],
+
+        // 中央コア火の粉＆破片
+        [7,  26, 8, 8, '#dc2626', '#fb923c'],
+        [20, 25, 9, 9, '#f97316', '#fef08a'],
+        [35, 25, 9, 9, '#ef4444', '#fef08a'],
+        [49, 26, 8, 8, '#f97316', '#fde047'],
+
+        // 下中段破片
+        [3,  39, 7, 7, '#ef4444', '#fb923c'],
+        [15, 38, 8, 8, '#facc15', '#ffffff'],
+        [28, 40, 8, 7, '#ef4444', '#fde047'],
+        [41, 38, 8, 8, '#f97316', '#fef08a'],
+        [54, 39, 7, 7, '#ef4444', '#fb923c'],
+
+        // 下段散開破片
+        [5,  52, 8, 6, '#f97316', '#fde047'],
+        [19, 53, 6, 6, '#dc2626', '#fb923c'],
+        [31, 51, 7, 6, '#f97316', '#fef08a'],
+        [43, 53, 6, 6, '#ef4444', '#fde047'],
+        [53, 52, 7, 6, '#dc2626', '#fb923c']
+      ];
+
+      for (let i = 0; i < fragments.length; i++) {
+        const [fx, fy, fw, fh, mainCol, hiCol] = fragments[i];
+        ctx.fillStyle = mainCol;
+        ctx.fillRect(fx, fy, fw, fh);
+
+        // 各破片内の熱い芯ハイライト
+        if (fw >= 6 && fh >= 6) {
+          ctx.fillStyle = hiCol;
+          ctx.fillRect(fx + 1, fy + 1, Math.max(2, fw - 3), 2);
+        }
+      }
+    }, true)
   );
 }
 

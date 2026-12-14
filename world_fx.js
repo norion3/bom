@@ -1,14 +1,15 @@
 /**
  * world_fx.js
- * @version v1.3 (3-Beat Zero-Swell Classic Enemy Death: 0.32s Body-Only White Flash & 1.65x Eye Shock, 0.22s Post-Blast Reveal & 0.12s Crisp 14-Particle Vanish - Phase Q4)
+ * @version v1.4 (Classic FC 3-Stage Red-Hot Soft Brick Crumble Animation & Red/Amber Ember Particles - Phase C14)
  * @changes
- *   - actor_meshes.js (v1.2) から共有白フラッシュマテリアル getEnemyShockMaterial をインポートし、敵撃破演出（startEnemyDeathAnimation / updateStageVisuals 2.6）を膨張ゼロ・総尺 0.66s の3拍子へ刷新
- *   - 拍1（0.00〜0.32s）：正面（rotY = 0）＋ +0.12u 微浮き ＋ 左右目（enemy-eye-l / enemy-eye-r）を 1.65倍へギョッと見開き ＋ 微震え（±0.030u）＋ enemy-body のみ 75ms 周期白点滅（生存中の同種敵への色汚染ゼロ・目玉塗り潰しゼロ）
- *   - 拍2（0.32〜0.54s）：等速爆風（0.45s）の収束〜消滅に合わせて元の体色へ戻し、1.65倍のギョッと驚き顔をクッキリ見せつつ生き物らしいぷるっと小揺れ（scale 1.04 ⇔ 0.96・膨張なし）
- *   - 拍3（0.54〜0.66s）：膨張ゼロのままその場でキュッと縮小消滅（scale 1.0 → 0.15）し、消滅瞬間に既存 emitParticles() で本体色 8粒＋淡黄 6粒（計 14粒）を放射（clearStageFx() 解放時・終了時の元マテリアル復元も徹底）
- *   - 上記敵撃破演出およびヘッダー来歴以外のコンテキスト注入・案Cドア 0.18s スライド収納＆黄金 ▼ ガイド・レンガひび割れ崩壊・マルチサドンデス・シークレット3D管理・マルチ敗者ドロップ・アイテムボビング・リモコンリング・オーラ更新は v1.2 のまま 100% 維持
+ *   - materials.js (v2.9) から崩壊段階2用のカットアウト共有マテリアル getSoftBrickShatterMaterial をインポート
+ *   - ソフトレンガ崩壊演出の総尺 BRICK_CRUMBLE_DURATION_SEC を 0.24 → 0.32 へ調整し、段階境界定数（BRICK_REDHOT_STAGE_SEC = 0.12 / BRICK_SHATTER_STAGE_SEC = 0.24・物理遮蔽 0.24s は完全維持）を追加
+ *   - destroySoftBrickVisual() の飛散パーティクルを灰色10粒から赤熱レッド（0xef4444）4粒＋橙黄（0xfbbf24）4粒（計8粒）へ刷新し、段階2マテリアル切替用の bodyMesh 参照を crumblingBricks へ保持（clearStageFx() 解放時の参照クリアも徹底）
+ *   - updateStageVisuals() の 2.5) ソフトブロック崩壊アニメを初代FC実機動画忠実の3段階赤熱崩壊へ刷新（0.00〜0.12s: 赤熱3段レンガ微膨張 1.00→1.04 ＆ 小振動 ±0.025u → 0.12〜0.24s: 透過ドット抜き破片 getSoftBrickShatterMaterial へ切替＆パラパラ散開 sXZ 1.00→1.08 / sY 1.00→0.72 → 0.24〜0.32s: 火の粉霧散 sXZ 1.08→0.55 / sY 0.72→0.15）
+ *   - 上記ソフトレンガ赤熱崩壊刷新およびヘッダー来歴以外のコンテキスト注入・案Cドア 0.18s スライド収納＆黄金 ▼ ガイド・敵撃破3拍子（0.66s）・マルチサドンデス・シークレット3D管理・マルチ敗者ドロップ・アイテムボビング・リモコンリング・オーラ更新は v1.3 のまま 100% 維持
  *
  * @history
+ *   - v1.3 (Phase Q4): 敵撃破演出を膨張ゼロ・総尺 0.66s の3拍子（0.32s body単体白点滅＆1.65x目見開き → 0.22s 爆風晴れギョッ顔見せ → 0.12s 縮小消滅＆14粒放射）へ刷新
  *   - v1.2 (Phase N4): 敵撃破演出を正面 1.45倍目見開き静止（0.36s）→ スッと縮小消滅（0.14s）の自然2拍子（計 0.50s）へ刷新
  *   - v1.1 (Phase S7): updateStageVisuals() の出口の扉更新を案C（0.18s 奥側スライド収納→完全非表示／再封印時スライド復帰・黒縁取り黄金 ▼ ガイド y=0.68..0.80 ボビング・控えめな黄金光の粒）へ刷新
  *   - v1.0 (Refactor Phase RF7): world.js (v2.5) の2分割リファクタリング第1弾として、動的ビジュアル演出・サドンデスギミック・シークレット3D管理・マルチ敗者ドロップを分離
@@ -49,6 +50,7 @@ import {
 import {
   disposeHierarchy,
   getSoftBrickCrackedMaterial,
+  getSoftBrickShatterMaterial,
   createPressureWarningMesh,
   createPressureBlockMesh,
   createSecretBonusMesh
@@ -89,7 +91,9 @@ export function bindWorldFxContext(ctx = {}) {
 }
 
 /** 短期演出＆サドンデス プレッシャーブロック・案C扉アニメ管理定数・ステート（clearStageFx() で全冪等クリア） */
-const BRICK_CRUMBLE_DURATION_SEC = 0.24;
+const BRICK_REDHOT_STAGE_SEC = 0.12;
+const BRICK_SHATTER_STAGE_SEC = 0.24;
+const BRICK_CRUMBLE_DURATION_SEC = 0.32;
 const ENEMY_DEATH_HIT_SEC = 0.32;
 const ENEMY_DEATH_HOLD_SEC = 0.22;
 const ENEMY_DEATH_VANISH_SEC = 0.12;
@@ -102,7 +106,7 @@ const DOOR_GUIDE_BASE_Y = 0.74;
 const DOOR_GUIDE_BOB_AMP = 0.06;
 const DOOR_SPARKLE_INTERVAL_SEC = 0.42;
 
-const crumblingBricks = [];            // { mesh, x, z, life, maxLife }
+const crumblingBricks = [];            // { mesh, bodyMesh, swappedShatter, x, z, life, maxLife }
 const dyingEnemyAnims = [];            // { mesh, bodyMesh, origBodyMat, startX, startY, startZ, baseScale, colorHex, elapsed, maxLife }
 const pressureWarningsMap = new Map(); // cellIdx -> THREE.Mesh
 const pressureBlocksMap = new Map();   // cellIdx -> THREE.Group
@@ -174,7 +178,9 @@ export function clearStageFx() {
   // 1) 崩壊中レンガ演出の確実解放
   for (let i = 0; i < crumblingBricks.length; i++) {
     const item = crumblingBricks[i];
-    if (item && item.mesh) {
+    if (!item) continue;
+    item.bodyMesh = null;
+    if (item.mesh) {
       if (item.mesh.parent) item.mesh.parent.remove(item.mesh);
       disposeHierarchy(item.mesh);
       item.mesh = null;
@@ -248,12 +254,12 @@ export function restoreSecretBonusAfterContextRestore() {
 }
 
 /* ============================================================================
- * 3. ソフトレンガ崩壊・敵やられ3拍子・マルチサドンデス プレッシャーブロック管理
+ * 3. ソフトレンガ3段階赤熱崩壊・敵やられ3拍子・マルチサドンデス プレッシャーブロック管理
  * ========================================================================== */
 
 /**
- * 指定マスのソフトブロック（レンガ）をひび割れ崩壊アニメ（0.24s）へ移行し破片パーティクルを放出
- * ※論理上の空きマス化・アイテム露出は呼び出し元で即時完了済み（当たり判定・テンポ遅延ゼロ）
+ * 指定マスのソフトブロック（レンガ）を初代FC実機忠実の3段階赤熱崩壊アニメ（0.32s）へ移行し赤熱＆橙黄パーティクルを放出
+ * ※論理上の空きマス化・物理遮蔽（0.24s）・アイテム露出は呼び出し元で即時完了済み（当たり判定・テンポ遅延ゼロ）
  * @param {number} col
  * @param {number} row
  */
@@ -280,6 +286,8 @@ export function destroySoftBrickVisual(col, row) {
     }
     crumblingBricks.push({
       mesh: brick,
+      bodyMesh: brickBody || null,
+      swappedShatter: false,
       x: wx,
       z: wz,
       life: BRICK_CRUMBLE_DURATION_SEC,
@@ -287,7 +295,8 @@ export function destroySoftBrickVisual(col, row) {
     });
   }
 
-  emitParticles(wx, 0.36, wz, themeBrickHex, 10, 4.4);
+  emitParticles(wx, 0.36, wz, 0xef4444, 4, 4.4);
+  emitParticles(wx, 0.38, wz, 0xfbbf24, 4, 4.6);
 }
 
 /**
@@ -559,7 +568,7 @@ export function dropDefeatedPlayerItems(victimSlot) {
 
 /**
  * 扉ドア板 0.18s 奥側スライド収納＆黄金 ▼ ガイド（案C）・正面固定アイテム＆シークレットパネルボビング・
- * ソフトレンガひび割れ崩壊・敵やられ3拍子（0.32s白点滅→0.22s爆風晴れギョッ顔→0.12s縮小＆14粒放射）・
+ * 初代FC忠実ソフトレンガ3段階赤熱崩壊（0.32s）・敵やられ3拍子（0.32s白点滅→0.22s爆風晴れギョッ顔→0.12s縮小＆14粒放射）・
  * プレッシャーブロック予告＆落下・リモコンターゲットリング・プレイヤー発光オーラを秒ベースで滑らかに更新する
  * @param {number} dt 秒
  * @param {number} simTimeSec 仮想時計（秒）
@@ -672,11 +681,13 @@ export function updateStageVisuals(dt, simTimeSec) {
     }
   }
 
-  // 2.5) ソフトブロックひび割れ崩壊アニメ更新（0.24s：振動フラッシュ → 崩落収縮解放）
+  // 2.5) 初代FC忠実 ソフトブロック3段階赤熱崩壊アニメ更新（0.00〜0.12s 赤熱レンガ → 0.12〜0.24s 透過ドット破片散開 → 0.24〜0.32s 火の粉霧散）
+  const shatterMat = crumblingBricks.length > 0 ? getSoftBrickShatterMaterial() : null;
   for (let i = crumblingBricks.length - 1; i >= 0; i--) {
     const cb = crumblingBricks[i];
     cb.life -= safeDt;
     if (cb.life <= 0) {
+      cb.bodyMesh = null;
       if (cb.mesh) {
         if (cb.mesh.parent) cb.mesh.parent.remove(cb.mesh);
         disposeHierarchy(cb.mesh);
@@ -685,19 +696,39 @@ export function updateStageVisuals(dt, simTimeSec) {
       swapRemoveAt(crumblingBricks, i);
       continue;
     }
-    const p = clamp(1.0 - (cb.life / cb.maxLife), 0, 1);
+
+    const elapsed = clamp(cb.maxLife - cb.life, 0, cb.maxLife);
     if (cb.mesh) {
-      if (p < 0.35) {
-        const vib = Math.sin(p * 55.0) * 0.045;
-        const pop = 1.0 + (p / 0.35) * 0.06;
+      if (elapsed < BRICK_REDHOT_STAGE_SEC) {
+        // 段階1（0.00〜0.12s）：真っ赤な3段赤熱レンガのまま微膨張（1.00→1.04）＆小振動（±0.025u）
+        const u = clamp(elapsed / BRICK_REDHOT_STAGE_SEC, 0, 1);
+        const vib = Math.sin(u * Math.PI * 5.0) * 0.025;
+        const pop = 1.0 + u * 0.04;
         cb.mesh.position.set(cb.x + vib, 0, cb.z);
         cb.mesh.scale.set(pop, pop, pop);
       } else {
-        const u = (p - 0.35) / 0.65;
-        const sXZ = Math.max(0.05, 1.0 - u * 0.72);
-        const sY = Math.max(0.04, 1.0 - u * 0.92);
-        cb.mesh.position.set(cb.x, -u * 0.08, cb.z);
-        cb.mesh.scale.set(sXZ, sY, sXZ);
+        // 段階2・3突入時に1回だけ透過ドット抜き破片マテリアル（alphaTest: 0.45）へ切替
+        if (!cb.swappedShatter && cb.bodyMesh && shatterMat) {
+          cb.bodyMesh.material = shatterMat;
+          cb.swappedShatter = true;
+        }
+
+        if (elapsed < BRICK_SHATTER_STAGE_SEC) {
+          // 段階2（0.12〜0.24s）：赤熱ドット破片がわずかに散開（sXZ 1.00→1.08, sY 1.00→0.72）し隙間から下のアイテム・扉が透けて見える
+          const u = clamp((elapsed - BRICK_REDHOT_STAGE_SEC) / (BRICK_SHATTER_STAGE_SEC - BRICK_REDHOT_STAGE_SEC), 0, 1);
+          const sXZ = 1.00 + u * 0.08;
+          const sY = 1.00 - u * 0.28;
+          cb.mesh.position.set(cb.x, 0, cb.z);
+          cb.mesh.scale.set(sXZ, sY, sXZ);
+        } else {
+          // 段階3（0.24〜0.32s）：赤熱ドットが火の粉状にスッと縮小霧散（sXZ 1.08→0.55, sY 0.72→0.15）
+          const stage3Dur = Math.max(0.01, cb.maxLife - BRICK_SHATTER_STAGE_SEC);
+          const u = clamp((elapsed - BRICK_SHATTER_STAGE_SEC) / stage3Dur, 0, 1);
+          const sXZ = Math.max(0.05, 1.08 - u * 0.53);
+          const sY = Math.max(0.04, 0.72 - u * 0.57);
+          cb.mesh.position.set(cb.x, 0, cb.z);
+          cb.mesh.scale.set(sXZ, sY, sXZ);
+        }
       }
     }
   }

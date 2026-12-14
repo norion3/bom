@@ -1,11 +1,12 @@
 /**
  * actor_meshes.js
- * @version v1.2 (Shared Enemy Hit-Shock Flash Material getEnemyShockMaterial - Phase Q3)
+ * @version v1.3 (Semi-Matte Anti-Glare Robot Armor Material Tuning for 4-Color Clarity - Phase C13)
  * @changes
- *   - 敵撃破ヒット時のボディ白フラッシュ用共有マテリアル getEnemyShockMaterial() を 1 関数のみ export 追加（getSharedBasicMat 経由で sharedMaterialsSet へ自動登録・disposeHierarchy 保護・同種敵への色汚染ゼロ・enemy-body 単体スワップ前提で目玉塗り潰しゼロ）
- *   - 上記 getEnemyShockMaterial() 追加およびヘッダー来歴以外の addCuteMascotEyes()・敵キャラクター全8種メッシュ工場・無改造4色ロボット着色・スリム楕円オーラ・フォールバックロボット・3モーフ AnimController は v1.1 のまま 100% 維持
+ *   - 64°見下ろし強照明下でのロボット頭頂部の白飛び（ハイライト飽和による4色差圧縮）を解消するため、paintRobotMaterialInPlace() および createFallbackRobot() の装甲（main）質感をセミマット・トイプラスチック調（roughness: 0.56 / metalness: 0.08 / emissiveIntensity: 0.16）へ調整
+ *   - 上記ロボット装甲質感調整およびヘッダー来歴以外の getEnemyShockMaterial()・addCuteMascotEyes()・敵キャラクター全8種メッシュ工場・スリム楕円オーラ・インプレース色変更・3モーフ AnimController は v1.2 のまま 100% 維持
  *
  * @history
+ *   - v1.2 (Phase Q3): 敵撃破ヒット時のボディ白フラッシュ用共有マテリアル getEnemyShockMaterial() を追加
  *   - v1.1 (Phase N2): addCuteMascotEyes() で左右の目パーツをグループ化して enemy-eye-l / enemy-eye-r 名を付与
  *   - v1.0 (Refactor Phase RF5): materials.js (v2.6) の4分割リファクタリング第3弾として、敵8種・4色ロボ・オーラ・AnimController を分離
  *
@@ -414,7 +415,7 @@ export function createPlayerAuraMesh() {
 }
 
 /**
- * GLTF 読み込み失敗／タイムアウト時でも確実に遊べる簡易フォールバックロボット生成（新4色対応）
+ * GLTF 読み込み失敗／タイムアウト時でも確実に遊べる簡易フォールバックロボット生成（新4色・セミマット対応）
  * @param {number} [colorIdx=0]
  * @returns {THREE.Group}
  */
@@ -424,9 +425,9 @@ export function createFallbackRobot(colorIdx = 0) {
   const mainMat = new THREE.MeshStandardMaterial({
     color: pal.mainHex,
     emissive: pal.emissiveHex,
-    emissiveIntensity: 0.20,
-    roughness: 0.35,
-    metalness: 0.32
+    emissiveIntensity: 0.16,
+    roughness: 0.56,
+    metalness: 0.08
   });
   mainMat.userData.robotPart = 'main';
 
@@ -497,7 +498,7 @@ function classifyRobotMaterial(mat) {
 }
 
 /**
- * 1個のクローン済みロボットマテリアルへ指定カラーパレットをインプレース適用（新4色均一発色）
+ * 1個のクローン済みロボットマテリアルへ指定カラーパレットをインプレース適用（白飛び防止セミマット調・新4色均一発色）
  * @param {THREE.Material} mat
  * @param {Readonly<typeof ROBOT_COLORS[0]>} pal
  */
@@ -510,10 +511,10 @@ function paintRobotMaterialInPlace(mat, pal) {
     if (mat.color) mat.color.setHex(pal.mainHex);
     if (mat.emissive) {
       mat.emissive.setHex(pal.emissiveHex);
-      mat.emissiveIntensity = 0.20;
+      mat.emissiveIntensity = 0.16;
     }
-    if (typeof mat.roughness === 'number') mat.roughness = 0.34;
-    if (typeof mat.metalness === 'number') mat.metalness = 0.28;
+    if (typeof mat.roughness === 'number') mat.roughness = 0.56;
+    if (typeof mat.metalness === 'number') mat.metalness = 0.08;
   } else if (part === 'grey') {
     if (mat.color) mat.color.setHex(pal.greyHex);
     if (mat.emissive) {
@@ -525,7 +526,7 @@ function paintRobotMaterialInPlace(mat, pal) {
 }
 
 /**
- * 無改造 robo_model.glb を高視認性4色パレット（0:黄 / 1:シアン / 2:ピンク / 3:ライム）へ初期クローン着色する
+ * 無改造 robo_model.glb を高視認性4色パレット（0:黄 / 1:シアン / 2:ピンク / 3:パープル）へ初期クローン着色する
  * @param {THREE.Object3D} model
  * @param {number} [colorIdx=0]
  */
