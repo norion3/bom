@@ -1,12 +1,13 @@
 /**
  * constants.js
- * @version v2.6 (GRAVITY Ranking Balanced Score Table & Full-Digit Score Formatting up to 9,999,999 - Phase N1)
+ * @version v2.7 (Chain Delay 0.09s & Crumbling Brick Blast-Block Duration 0.24s - Phase B1)
  * @changes
- *   - GRAVITYランキングで敵撃破と連鎖の腕前を素直に競えるよう、全スコア定数を適正レンジへ刷新（敵8種: 100/150/200/300/400/500/700/1000、同時撃破・誘爆連鎖倍率 CHAIN_KILL_MULTIPLIERS: [1, 2, 3, 4]、アイテム取得 ITEM_META / SCORE_VALUES.ITEM_PICKUP: 300、ステージクリア: 200・残タイム: 2/秒・ノーダメ: 300・50面完走: 5000、シークレット6種: 500/800/1000/1500/2000/3000）
- *   - 得点の変化を1の位まで鮮明に視認できるよう、formatScore() の 100,000 以上 k 省略を撤廃し、9,999,999（1,000万点未満）まで単位なしのフル生数字表示へ変更（10,000,000 以上のみ M 短縮防護）
- *   - 上記スコア定数・formatScore() およびヘッダー来歴以外の全定数・グリッド寸法・望遠箱庭カメラ定数・ロボットスケール・4色パレット・プール上限・環境判定・安全ユーティリティは v2.5 のまま 100% 維持
+ *   - 縦横連続爆弾のドミノ誘爆リズムを視覚・音響ともに自然分離するため、BOMB_CHAIN_DELAY_SEC を 0.05 → 0.09 へ更新
+ *   - 崩壊中ソフトレンガ（0.24s）の誘爆爆風貫通（2枚抜き＆レンガ陰即死事故）を物理遮蔽するための定数 BRICK_BLAST_BLOCK_SEC = 0.24 を追加
+ *   - 上記2定数およびヘッダー来歴以外の全定数・GRAVITYスコアテーブル・formatScore()・グリッド寸法・望遠箱庭カメラ定数・ロボットスケール・4色パレット・プール上限・環境判定・安全ユーティリティは v2.6 のまま 100% 維持
  *
  * @history
+ *   - v2.6 (Phase N1): GRAVITYランキング向け新スコアバランス定数（敵8種 100〜1000・連鎖倍率 [1,2,3,4]・アイテム 300・クリア/タイム/ノーダメ/50面・シークレット 500〜3000）へ更新し、formatScore() を 9,999,999 まで K なしフル生数字表示へ変更
  *   - v2.5 (Phase S1): 3Dカメラ定数を望遠箱庭カメラ最適化仕様（CAMERA_FOV: 39 → 24、CAMERA_ELEVATION_DEG: 57 → 64）へ更新し、縦長画面上端の台形すぼみと1マス縮小を解消
  *   - v2.4 (Phase P1): ゲームバランス（当たり判定 PLAYER_RADIUS=0.34・速度・角補正・カメラ距離）を一切変更せずロボットの視認性を最大安全サイズまで引き上げるため、ROBOT_MODEL_SCALE を 0.245 → 0.280（身長 1.25u・壁 0.68u の 1.84倍・投影面積 +30.6%・壁際走行めり込みなし）へ更新
  *   - v2.3 (Phase F1): SOLO_GRID_ROWS を 25 → 35 へ拡張し、初代オマージュのソロ通常面限定シークレットボーナス6種定数（SECRET_TYPES / SECRET_META）を追加
@@ -175,8 +176,11 @@ export const BOMB_PLACE_COOLDOWN_SEC = 0.12;
 
 export const BOMB_FUSE_SEC = 2.60;
 export const BOMB_WARN_SEC = 0.60;
-export const BOMB_CHAIN_DELAY_SEC = 0.05;
+export const BOMB_CHAIN_DELAY_SEC = 0.09;
 export const BLAST_DURATION_SEC = 0.45;
+
+/** 崩壊中ソフトレンガ（0.24s）が同連鎖誘爆の爆風貫通を遮蔽する時間（秒） */
+export const BRICK_BLAST_BLOCK_SEC = 0.24;
 
 /** 掘り出し直後のアイテム・扉が同連鎖0.05s誘爆で誤爆されないための保護時間（秒） */
 export const REVEAL_PROTECT_SEC = 0.55;

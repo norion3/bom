@@ -1,14 +1,13 @@
 /**
  * entity.js
- * @version v2.8 (Anti-Bomb-Tunneling Enemy Turn, 0.56u Contact & Bomb Shield, Natural-Speed Visual Blasts & Clean Kill Sync - Phase N5)
+ * @version v2.9 (Crumbling Soft-Brick Blast-Block Timestamp Recording in detonateBomb - Phase B5)
  * @changes
- *   - 敵移動の壁／爆弾ブロック判定へ進行方向の中心超過量 forwardOffset >= -(step + 0.04) ガードおよび滑らか反転押し戻し（Uターン時は最大 0.14u クランプで瞬間ワープ違和感防止、直交転換時はセル中心整列）を導入し、直前設置爆弾のすり抜け貫通バグを 0% 化
- *   - 敵との接触距離を 0.64u → 0.56u（ENEMY_CONTACT_DIST）へ適正化し、自機と敵が別セルにおり自機セル（または中間セル）に生存爆弾があって敵が爆弾中心から 0.50u 以上外側にいる場合の爆弾シールド保護（isProtectedByBombShield：同セル後出しズル不可）を追加
- *   - world_fx.js (v1.2) の自然2拍子敵撃破演出へ整合するため、撃破 0.00s 目の過剰22粒子を削除し startEnemyDeathAnimation(en.mesh, colorHex) へ本体色を引き渡し
- *   - ミス／ゲームオーバー余韻中に当たり判定を一切行わず残存爆風を自然等速（1.0x）で燃え尽きさせプール返却する updateBlastsVisualOnly(dt) を export 追加
- *   - 上記4点およびヘッダー来歴以外のソロ制限時間＆ポンタン襲来・ボーナス面30秒進行・出口扉自動開錠・爆弾起爆＆0.05sドミノ誘爆・初代3Dギザギザ十字爆風4段階キレ＆26Hz反転アニメ・敵8種AI方向選択・壁通過リフト・デバッグ検証ヘルパー3種は v2.7 のまま 100% 維持
+ *   - constants.js (v2.7) から崩壊中ソフトレンガの爆風遮蔽時間定数 BRICK_BLAST_BLOCK_SEC をインポート
+ *   - detonateBomb() でソフトレンガを破壊した瞬間に stageRuntime.brickBlastBlockUntil[idx] = simNow + BRICK_BLAST_BLOCK_SEC を記録し、physics.js (v2.2) の崩壊中レンガ爆風遮蔽判定と連動して同連鎖誘爆による2ブロック貫通およびレンガ陰即死を防止
+ *   - 上記1点およびヘッダー来歴以外の直前爆弾すり抜け防止・0.56u接触＆爆弾シールド・自然等速爆風 updateBlastsVisualOnly()・ソロ制限時間＆ポンタン襲来・ボーナス面30秒進行・出口扉自動開錠・爆弾起爆＆ドミノ誘爆・初代3Dギザギザ十字爆風4段階キレ＆26Hz反転アニメ・敵8種AI・デバッグ検証ヘルパー3種は v2.8 のまま 100% 維持
  *
  * @history
+ *   - v2.8 (Phase N5): 敵移動の forwardOffset ガード＆滑らか反転押し戻し・0.56u接触＆別セル爆弾シールド保護・敵撃破時過剰粒子削減＆colorHex委譲・自然等速爆風 updateBlastsVisualOnly(dt) 追加を実装
  *   - v2.7 (Refactor Phase RF12): ソロ通常面限定シークレットボーナス3種の集計を secret_bonus.js へ、マルチ対戦専用ルール一式を multi_match.js へ委譲してスリム化
  *   - v2.6 (Phase G3): 案B2（奥側ヒンジ開閉木製ドア）に合わせて敵全滅開錠瞬間およびデバッグ全滅開錠時のパーティクル色をエメラルド緑（0x34d399）からクラシック暖金（0xfef08a）へ統一
  *   - v2.5 (Phase F8): ソロ通常面限定シークレットボーナス3種（RETRO PAD: 誘爆6回 OR 炸裂18発 / DEV STAR: レンガ無破壊3体撃破 / MASTER CROWN: 全ソフトレンガ100%破壊）の条件トリガーを detonateBomb() / updateBlasts() へ統合
@@ -32,6 +31,7 @@ import {
   BOMB_WARN_SEC,
   BOMB_CHAIN_DELAY_SEC,
   BLAST_DURATION_SEC,
+  BRICK_BLAST_BLOCK_SEC,
   REVEAL_PROTECT_SEC,
   DOOR_BLAST_COOLDOWN_SEC,
   DOOR_BLAST_SPAWN_COUNT,
@@ -383,11 +383,11 @@ function spawnTrapEnemiesAround(enemyType, centerCol, centerRow, count = DOOR_BL
 }
 
 /* ============================================================================
- * 4. 爆弾起爆 ＆ 0.05s ドミノ誘爆 ＆ 爆風更新（マルチ：ホスト権威／ゲスト描画分岐）
+ * 4. 爆弾起爆 ＆ ドミノ誘爆 ＆ 爆風更新（マルチ：ホスト権威／ゲスト描画分岐）
  * ========================================================================== */
 
 /**
- * 1個の爆弾を起爆し、4方向十字爆風生成・レンガ破壊・アイテム/扉露出・0.05s誘爆予約・ソロシークレット条件判定を実行
+ * 1個の爆弾を起爆し、4方向十字爆風生成・レンガ破壊・崩壊中爆風遮蔽記録・アイテム/扉露出・誘爆予約・ソロシークレット条件判定を実行
  * ※マルチモードではホスト権威のみが実行し、NetworkManager.sendDetonate() で全ゲストへ即時通知
  * @param {object} bomb
  * @param {boolean} isMulti
@@ -460,6 +460,9 @@ function detonateBomb(bomb, isMulti) {
       const idx = gridIndex(c, r, cols);
       if (stageRuntime.grid[idx] === CELL_TYPE.SOFT_BRICK) {
         stageRuntime.grid[idx] = CELL_TYPE.EMPTY;
+        if (stageRuntime.brickBlastBlockUntil) {
+          stageRuntime.brickBlastBlockUntil[idx] = simNow + BRICK_BLAST_BLOCK_SEC;
+        }
         stageRuntime.softBrickCount = Math.max(0, stageRuntime.softBrickCount - 1);
         destroySoftBrickVisual(c, r);
         sound.playBrickBreak(`brick_${c}_${r}`);
@@ -469,7 +472,7 @@ function detonateBomb(bomb, isMulti) {
           recordSecretBrickBroken();
         }
 
-        // 隠しアイテムが埋まっていれば露出（同連鎖0.05s誘爆から守る保護タイマー付与）
+        // 隠しアイテムが埋まっていれば露出（同連鎖誘爆から守る保護タイマー付与）
         for (let k = 0; k < entities.items.length; k++) {
           const it = entities.items[k];
           if (it && !it.revealed && !it.collected && !it.destroyed && it.col === c && it.row === r) {
@@ -493,7 +496,7 @@ function detonateBomb(bomb, isMulti) {
       continue;
     }
 
-    // 3) 爆風到達マス上の他の生存爆弾へ 0.05s ドミノ誘爆を予約
+    // 3) 爆風到達マス上の他の生存爆弾へドミノ誘爆を予約
     for (let b = 0; b < entities.bombs.length; b++) {
       const other = entities.bombs[b];
       if (!other || !other.alive) continue;

@@ -1,13 +1,12 @@
 /**
  * physics.js
- * @version v2.1 (Wall-Aware Smart Axis Resolver & Always-On 0.42u Corner Slide Assist for Diagonal Input - Phase G5)
+ * @version v2.2 (Crumbling Soft-Brick Blast Raycast Blocking for Chain Detonation Safety - Phase B4)
  * @changes
- *   - moveGridActor() をボンバーマン専用「Wall-Aware Smart Axis Resolver」へ刷新し、斜め入力時でも単一進行軸 100% フルスピード（driveMag = max(|ix|, |iz|)）で移動するよう最適化（従来の √2 単位円正規化による最大 -29% 減速を解消）
- *   - 主軸（P）が壁ブロックされた際は「まず主軸の角自動スライド補正 → 不成立なら副軸（S）へ 100% フルスピード自動迂回 → 副軸が角に当たれば副軸角補正」をゼロアロケーションで順次解決し、角の手前からの先行斜め曲がり（Corner Pre-Turn）と十字路での直進安定性を両立
- *   - 従来の斜め時角補正無効化条件（Math.abs(iz) < 0.45 等）を撤廃し、斜め入力中でも SMART_CORNER_ASSIST_THRESHOLD（0.42u）以内の柱角自動スライド補正が常時稼働するよう強化
- *   - ヘッダーへ @history 来歴セクションを追加（上記 moveGridActor() 刷新以外の 60Hz 固定タイムステップ・補間ユーティリティ・爆弾脱出マスク・AABB/円判定・4方向十字爆風レイキャストは v2.0 のまま 100% 維持）
+ *   - computeCrossBlastCells() へ崩壊中ソフトレンガの爆風遮蔽判定（stageRuntime.brickBlastBlockUntil[idx] > gameState.simTimeSec）を追加し、論理盤面が EMPTY でも崩壊中（0.24s）のセルに到達した場合は爆風先端（isEnd = true, hitBrick = false）として停止させることで、同連鎖誘爆による2ブロック貫通およびレンガ陰即死を物理遮断
+ *   - 上記 computeCrossBlastCells() の崩壊中レンガ遮蔽およびヘッダー来歴以外の 60Hz 固定タイムステップ・補間ユーティリティ・爆弾脱出マスク・Wall-Aware Smart Axis Resolver・0.42u 角スライド移動・AABB/円判定は v2.1 のまま 100% 維持
  *
  * @history
+ *   - v2.1 (Phase G5): moveGridActor() をボンバーマン専用「Wall-Aware Smart Axis Resolver」へ刷新し、斜め入力時の単一軸 100% フルスピード移動・先行斜め曲がり・常時稼働 0.42u 角自動スライド補正を実装
  *   - v2.0 (Phase 7): 縦型スクロールボンバーマン用 60Hz固定タイムステップ＆仮想時計・盤面寸法クランプ・爆弾脱出マスク（0.83u）・2軸独立フォールバック＆0.40u角スライド移動・ゼロアロケーション4方向十字爆風レイキャストを実装
  *
  * Tier 2 機構モジュール：固定刻み物理ループ駆動・仮想時計保護・グリッド移動＆角補正・爆風レイキャスト
@@ -705,7 +704,7 @@ export function moveGridActor(actor, inputX, inputZ, speed, dtSec, opts = {}, ou
 }
 
 /* ============================================================================
- * 6. 4方向十字爆風レイキャスト（ゼロアロケーション・ハード壁停止・レンガ1枚貫通停止）
+ * 6. 4方向十字爆風レイキャスト（ゼロアロケーション・ハード壁停止・レンガ1枚＆崩壊中遮蔽停止）
  * ========================================================================== */
 
 /** 事前確保した爆風レイキャスト再利用スロット（最大中心1＋4方向×最大火力5 = 21マス） */
@@ -723,6 +722,7 @@ const _defaultBlastRayCells = Array.from({ length: MAX_RAYCAST_CELLS }, () => ({
  * 指定爆弾座標 (originCol, originRow) と火力 fireRange から4方向十字爆風の到達マス一覧を算出する
  * - ハードウォール：手前で停止（マスを含まない）
  * - ソフトブロック（レンガ）：その1マスを hitBrick=true で含めて停止（貫通しない：初代忠実）
+ * - 崩壊中ソフトレンガ（brickBlastBlockUntil > simTimeSec）：歩行は即通行可のまま爆風のみ先端停止（同連鎖誘爆貫通遮断）
  * - ゼロアロケーション：事前確保バッファ outCells へ書き込み、有効件数を返す
  *
  * @param {number} originCol
@@ -738,6 +738,8 @@ export function computeCrossBlastCells(originCol, originRow, fireRange, outCells
   const rows = stageRuntime.rows || 25;
   const range = clamp(Math.floor(safeFinite(fireRange, 1)), 1, 5);
   const buf = outCells || _defaultBlastRayCells;
+  const simNow = safeFinite(gameState.simTimeSec, 0);
+  const blockUntilArr = stageRuntime.brickBlastBlockUntil;
   let count = 0;
 
   // 中心マス
@@ -760,7 +762,8 @@ export function computeCrossBlastCells(originCol, originRow, fireRange, outCells
 
       if (c < 0 || c >= cols || r < 0 || r >= rows) break;
 
-      const cell = stageRuntime.grid[gridIndex(c, r, cols)];
+      const idx = gridIndex(c, r, cols);
+      const cell = stageRuntime.grid[idx];
       if (cell === CELL_TYPE.HARD_WALL) {
         break;
       }
@@ -776,6 +779,12 @@ export function computeCrossBlastCells(originCol, originRow, fireRange, outCells
         slot.isEnd = true;
         slot.hitBrick = true;
         break; // ソフトブロックは1枚で爆風停止（初代公式仕様）
+      }
+
+      if (blockUntilArr && blockUntilArr[idx] > simNow) {
+        slot.hitBrick = false;
+        slot.isEnd = true;
+        break; // 崩壊中ソフトレンガ（0.24s）は歩行即通行可・同連鎖誘爆の爆風のみ遮蔽
       }
 
       slot.hitBrick = false;

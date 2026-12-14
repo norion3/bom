@@ -1,13 +1,12 @@
 /**
  * stages.js
- * @version v2.5 (Loop 1 Stage 1-2 Light-User Item Relaxation: Near Primary & Mid-Stage Secondary Item Placement - Phase L1)
+ * @version v2.6 (Optional allowEarlySubItem Guard for Loop 1 Stage 1-2 Secondary Item - Phase B2)
  * @changes
- *   - ライトユーザーが1・2面で火力UP・爆弾UPの気持ちよさを無理なく体験できるよう、generateStageLayout() のソロ通常面かつ1周目1・2面（mode === 'solo' && !isBonus && loopNum === 1 && (stageNum === 1 || stageNum === 2)）限定で隠しアイテム配置を緩和
- *   - 主アイテム（1面 FIRE / 2面 BOMB）をスタート (1, rows-2) 近傍のソフトレンガへ段階フォールバック付きで優先配置（Tier 1: dist 3..6 ＆ row >= 26 → Tier 2: dist 3..9 ＆ row >= 23 → 全体）
- *   - 補助アイテム（1面 BOMB / 2面 FIRE）を中盤のソフトレンガへ1個追加配置（Tier 1: dist 7..14 ＆ row 18..28・主アイテムから距離 >= 5 ＆ 同一行/同一列回避・扉から距離 >= 3 → 段階フォールバック）し、同時誤爆を防止しつつ2面終了時の強化達成率を大幅に改善
- *   - 上記1周目1・2面アイテム配置緩和およびヘッダー来歴以外の3〜50面・2周目以降・ボーナス面 11x19 固定・マルチ6体＆10アイテム構成・全50面公式敵編成・ウォームストーン灰テーマ配色・縦3ゾーン分散スポーン・座標変換・209bit圧縮/復元・buildPressureSpiralCells() は v2.4 のまま 100% 維持
+ *   - 1周目1・2面のミス再挑戦による2個目補助アイテムの過剰増殖を防止するため、generateStageLayout(options) へ任意の allowEarlySubItem（既定 true：options.allowEarlySubItem !== false）オプションを追加し、allowEarlySubItem が有効な場合のみ補助アイテム（1面 BOMB / 2面 FIRE）を配置するよう制御
+ *   - 上記 allowEarlySubItem オプション制御およびヘッダー来歴以外の1周目1・2面主アイテム手前優先配置・3〜50面・2周目以降・ボーナス面 11x19 固定・マルチ6体＆10アイテム構成・全50面公式敵編成・ウォームストーン灰テーマ配色・縦3ゾーン分散スポーン・座標変換・209bit圧縮/復元・buildPressureSpiralCells() は v2.5 のまま 100% 維持
  *
  * @history
+ *   - v2.5 (Phase L1): ソロ通常面かつ1周目1・2面限定で、主アイテム（1面 FIRE / 2面 BOMB）の手前優先配置および補助アイテム（1面 BOMB / 2面 FIRE）の中盤追加配置（同時誤爆回避・段階フォールバック付き）を実装
  *   - v2.4 (Phase Q1): 全5テーマおよびボーナス面のソフトブロック色 brickHex を、ハード壁（クール青灰）と色温度＆明度で明確分離しつつ白飛びを解消するウォームストーン灰（0xb4b0a8 系）へ是正
  *   - v2.3 (Phase P2): 全5テーマおよびボーナス面のソフトブロック色 brickHex を真っ白系（0xdedad2 等）から落ち着いたクラシック・ライトグレー（0xc4c8ce 等）へ調整
  *   - v2.2 (Phase F2): 全50面 STAGE_ENEMY_ROSTER の初代FC公式データ100%忠実是正、ボーナス面 11x19 固定、ソロ 11x35 レンガ密度 0.28〜0.44＆扉上半分配置＆縦3ゾーン均等分散スポーン、マルチ6体最適化、getStageSecretType() を実装
@@ -425,7 +424,8 @@ function pickFromTieredPools(tiers, rand) {
  *   stageNum?: number,
  *   isBonus?: boolean,
  *   worldSeed?: number,
- *   loopNum?: number
+ *   loopNum?: number,
+ *   allowEarlySubItem?: boolean
  * }} options
  * @returns {{
  *   mode: 'solo'|'multi',
@@ -446,6 +446,7 @@ export function generateStageLayout(options = {}) {
   const stageNum = clamp(Math.floor(safeFinite(options.stageNum, 1)), 1, TOTAL_STAGES);
   const loopNum = Math.max(1, Math.floor(safeFinite(options.loopNum, 1)));
   const seed = Math.floor(safeFinite(options.worldSeed, 12345678)) >>> 0;
+  const allowEarlySubItem = options.allowEarlySubItem !== false;
 
   const cols = GRID_COLS;
   // マルチ対戦および30秒ボーナス面は濃密アリーナ 11x19 固定、通常ソロ面は初代同等面積の 11x35 縦長迷路
@@ -537,7 +538,7 @@ export function generateStageLayout(options = {}) {
 
       if (itemPool.length > 0 && stageDef.itemType) {
         if (isEarlyRelaxStage) {
-          // 1周目1・2面限定：ライトユーザー向け取得率緩和（手前主アイテム＋中盤補助アイテムの2個構成）
+          // 1周目1・2面限定：ライトユーザー向け取得率緩和（手前主アイテム＋条件付き中盤補助アイテム）
           const startCol = playerSpawns[0].col;
           const startRow = playerSpawns[0].row;
           const distFromStart = (b) => Math.abs(b.col - startCol) + Math.abs(b.row - startRow);
@@ -556,37 +557,39 @@ export function generateStageLayout(options = {}) {
           if (mainItemCell) {
             hiddenItems.push({ col: mainItemCell.col, row: mainItemCell.row, type: stageDef.itemType });
 
-            // ② 補助アイテム（1面 BOMB / 2面 FIRE）：中盤ソフトレンガへ追加配置（主アイテム・扉との同時誤爆回避）
-            const subItemType = stageNum === 1 ? I.BOMB : I.FIRE;
-            const subPool = itemPool.filter((b) => b.idx !== mainItemCell.idx);
-            if (subPool.length > 0) {
-              const distFromMain = (b) => Math.abs(b.col - mainItemCell.col) + Math.abs(b.row - mainItemCell.row);
-              const notSameLineAsMain = (b) => b.col !== mainItemCell.col && b.row !== mainItemCell.row;
+            // ② 補助アイテム（1面 BOMB / 2面 FIRE）：allowEarlySubItem 有効時のみ中盤ソフトレンガへ追加配置（ミス再挑戦時の過剰増殖防止＆同時誤爆回避）
+            if (allowEarlySubItem) {
+              const subItemType = stageNum === 1 ? I.BOMB : I.FIRE;
+              const subPool = itemPool.filter((b) => b.idx !== mainItemCell.idx);
+              if (subPool.length > 0) {
+                const distFromMain = (b) => Math.abs(b.col - mainItemCell.col) + Math.abs(b.row - mainItemCell.row);
+                const notSameLineAsMain = (b) => b.col !== mainItemCell.col && b.row !== mainItemCell.row;
 
-              const subTier1 = subPool.filter((b) => {
-                const ds = distFromStart(b);
-                return (
-                  ds >= 7 && ds <= 14 &&
-                  b.row >= 18 && b.row <= 28 &&
-                  distFromMain(b) >= 5 &&
-                  notSameLineAsMain(b) &&
-                  distFromDoor(b) >= 3
-                );
-              });
-              const subTier2 = subPool.filter((b) => {
-                const ds = distFromStart(b);
-                return (
-                  ds >= 6 && ds <= 18 &&
-                  b.row >= 14 && b.row <= 30 &&
-                  distFromMain(b) >= 4 &&
-                  notSameLineAsMain(b) &&
-                  distFromDoor(b) >= 2
-                );
-              });
-              const subTier3 = subPool.filter((b) => distFromMain(b) >= 3 && notSameLineAsMain(b));
-              const subItemCell = pickFromTieredPools([subTier1, subTier2, subTier3, subPool], rand);
-              if (subItemCell) {
-                hiddenItems.push({ col: subItemCell.col, row: subItemCell.row, type: subItemType });
+                const subTier1 = subPool.filter((b) => {
+                  const ds = distFromStart(b);
+                  return (
+                    ds >= 7 && ds <= 14 &&
+                    b.row >= 18 && b.row <= 28 &&
+                    distFromMain(b) >= 5 &&
+                    notSameLineAsMain(b) &&
+                    distFromDoor(b) >= 3
+                  );
+                });
+                const subTier2 = subPool.filter((b) => {
+                  const ds = distFromStart(b);
+                  return (
+                    ds >= 6 && ds <= 18 &&
+                    b.row >= 14 && b.row <= 30 &&
+                    distFromMain(b) >= 4 &&
+                    notSameLineAsMain(b) &&
+                    distFromDoor(b) >= 2
+                  );
+                });
+                const subTier3 = subPool.filter((b) => distFromMain(b) >= 3 && notSameLineAsMain(b));
+                const subItemCell = pickFromTieredPools([subTier1, subTier2, subTier3, subPool], rand);
+                if (subItemCell) {
+                  hiddenItems.push({ col: subItemCell.col, row: subItemCell.row, type: subItemType });
+                }
               }
             }
           }

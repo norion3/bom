@@ -1,13 +1,13 @@
 /**
  * world_state.js
- * @version v2.1 (Secret Bonus Single State Store stageRuntime.secret & Infinite-Farm Prevention claimedSecretKeys - Phase F3)
+ * @version v2.2 (Crumbling Brick Blast-Block Array & Loop 1 Stage 1-2 Sub-Item Guard - Phase B3)
  * @changes
- *   - 同一ラン内の同一周回・同一面でミス再挑戦してもシークレットボーナスを二重取得できないよう、gameState.claimedSecretKeys（Set・initNewRunState() のみでクリア）およびヘルパー markCurrentStageSecretClaimed() を追加
- *   - 循環参照ゼロの単一状態ストア（SSOT）として stageRuntime.secret（出現・回収・3Dメッシュ参照・全6種シークレット条件トラッキング用カウンタ＆フラグ）を追加
- *   - purgeWorldState() での stageRuntime.secret 強参照切断＆リセット、prepareStageState() でのソロ通常面かつ未取得時のみの有効化（マルチ・ボーナス面・取得済み面は無効化）、および initNewRunState() での claimedSecretKeys 初期化を統合
- *   - ヘッダーへ @history 来歴セクションを追加（上記以外の全状態・スコア送信ガード・配列インプレース管理・連鎖倍率・デバッグ適用・フローティング予約キューは v2.0 のまま 100% 維持）
+ *   - 崩壊中ソフトレンガ（0.24s）の誘爆爆風貫通を物理遮蔽するための事前確保固定配列 stageRuntime.brickBlastBlockUntil = new Float32Array(MAX_GRID_CELLS) を追加し、purgeWorldState() および prepareStageState() で .fill(0) によるゼロGC冪等クリアを統合
+ *   - 1周目1・2面でのミス再挑戦による2個目補助アイテムの過剰増殖を防止するため、prepareStageState() で自機現在能力（1面: player.maxBombs <= BOMB_MIN / 2面: player.fireRange <= FIRE_MIN）から allowEarlySubItem を判定し generateStageLayout() へ引き渡すよう更新
+ *   - 上記2点およびヘッダー来歴以外の全状態・スコア送信ガード・シークレットSSOT＆無限稼ぎ封鎖・配列インプレース管理・連鎖倍率・デバッグ適用・フローティング予約キューは v2.1 のまま 100% 維持
  *
  * @history
+ *   - v2.1 (Phase F3): 同一ラン内でのシークレット無限稼ぎを封鎖する gameState.claimedSecretKeys / markCurrentStageSecretClaimed() および単一状態ストア stageRuntime.secret を追加
  *   - v2.0 (Phase 3): 縦型スクロールボンバーマン単一状態ストア（4スロットプレイヤー・全50面＆ボーナス面ランタイム・事前確保 Uint8Array 盤面・初代永続3種/一時5種・連鎖倍率x1〜x8・ソロ＆非デバッグ限定GRAVITY公式スコア確定瞬間1回送信・3パスDOMフローティング予約キュー・デバッグ装備適用）を実装
  *
  * Tier 1 基盤モジュール：全モジュールが共有する単一状態ストア（SSOT）・配列インプレース管理・スコア連携
@@ -237,6 +237,8 @@ export const stageRuntime = {
 
   /** 盤面セル配列（インプレース更新・絶対に再代入しない） */
   grid: new Uint8Array(MAX_GRID_CELLS),
+  /** 崩壊中ソフトレンガの誘爆爆風遮蔽終了仮想時刻（秒・インプレース更新・絶対に再代入しない） */
+  brickBlastBlockUntil: new Float32Array(MAX_GRID_CELLS),
   softBrickCount: 0,
 
   /** 出口の扉状態（ソロ通常面のみ exists = true） */
@@ -681,6 +683,7 @@ export function purgeWorldState() {
   stageRuntime.doorBonusScoreCount = 0;
   stageRuntime.bonusSpawnTimer = 0;
   stageRuntime.chainKillCounts.clear();
+  stageRuntime.brickBlastBlockUntil.fill(0);
   resetStageSecretState();
 
   clearAllSessionTimers();
@@ -718,12 +721,21 @@ export function prepareStageState(options = {}) {
     ? (Math.floor(options.worldSeed) >>> 0)
     : ((Math.floor(Math.random() * 89999999) + 10000000) >>> 0);
 
+  // 1周目1・2面の補助アイテム追加可否を自機現在能力で判定（ミス再挑戦による過剰増殖を防止）
+  const allowEarlySubItem =
+    mode === 'solo' &&
+    !isBonus &&
+    loopNum === 1 &&
+    ((stageNum === 1 && player.maxBombs <= BOMB_MIN) ||
+     (stageNum === 2 && player.fireRange <= FIRE_MIN));
+
   const layout = generateStageLayout({
     mode,
     stageNum,
     isBonus,
     loopNum,
-    worldSeed
+    worldSeed,
+    allowEarlySubItem
   });
 
   // 1) gameState 更新
@@ -743,7 +755,7 @@ export function prepareStageState(options = {}) {
   gameState.afterglowTimer = 0;
   gameState.hudDirty = true;
 
-  // 2) stageRuntime 盤面インプレース同期（Uint8Array 再代入禁止）
+  // 2) stageRuntime 盤面インプレース同期（Uint8Array / Float32Array 再代入禁止）
   stageRuntime.mode = mode;
   stageRuntime.cols = layout.cols;
   stageRuntime.rows = layout.rows;
@@ -760,6 +772,7 @@ export function prepareStageState(options = {}) {
 
   stageRuntime.grid.fill(CELL_TYPE.EMPTY);
   stageRuntime.grid.set(layout.grid);
+  stageRuntime.brickBlastBlockUntil.fill(0);
 
   let brickCount = 0;
   for (let i = 0; i < layout.grid.length; i++) {

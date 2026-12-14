@@ -1,13 +1,13 @@
 /**
  * net_handlers.js
- * @version v2.2 (Multi Host Guest-Hit Permanent Item Drop & Guest Enemy Spin-Out Death Visual Alignment - Phase C8)
+ * @version v2.3 (Guest-Side Crumbling Soft-Brick Blast-Block Timestamp Alignment in replayRemoteDetonation - Phase B6)
  * @changes
- *   - world.js (v2.3) から startEnemyDeathAnimation() および循環参照ゼロの dropDefeatedPlayerItems() をインポート
- *   - ゲスト側 onEnemiesSync() で敵撃破（!de.alive）を受信した際の 3D メッシュ処理を removeEntityMesh() から startEnemyDeathAnimation(target.mesh) へ接続し、ホスト側と同一のスピン吹っ飛び演出（0.30s）へ統一
- *   - マルチ・ホスト側でゲストからの被弾申告（onPlayerHit）を受信した際、ホスト権威で dropDefeatedPlayerItems(vSlot) を呼び出して所持中の永続強化アイテム（最大3個）を周囲空きマスへドロップするよう統合（全4スロット人間・CPU間のアイテム奪い合いを完全整合）
- *   - 上記2点の統合以外の3種十字爆風バリアント連動・350ms予測爆弾ロールバック・補間・209bit盤面復元・チャット弾幕受信ロジックは v2.1 のまま 100% 維持
+ *   - constants.js (v2.7) から崩壊中ソフトレンガの爆風遮蔽時間定数 BRICK_BLAST_BLOCK_SEC をインポート
+ *   - ゲスト側 replayRemoteDetonation() でソフトレンガ破壊時に stageRuntime.brickBlastBlockUntil[idx] = simNow + BRICK_BLAST_BLOCK_SEC を記録し、マルチプレイ時のホスト・ゲスト盤面および同連鎖誘爆の爆風遮蔽判定を 100% 完全整合
+ *   - 上記1点およびヘッダー来歴以外のマルチ敗者アイテムドロップ・ゲスト敵撃破演出統一・3種十字爆風バリアント連動・350ms予測爆弾ロールバック・補間・209bit盤面復元・チャット弾幕受信ロジックは v2.2 のまま 100% 維持
  *
  * @history
+ *   - v2.2 (Phase C8): ホスト側ゲスト被弾申告時の永続強化アイテムドロップ（dropDefeatedPlayerItems）およびゲスト側敵撃破時の startEnemyDeathAnimation() 接続を統合
  *   - v2.1 (Phase U5): ゲスト側 replayRemoteDetonation() の acquireBlastMesh() へ (cellInfo.dirIdx, cellInfo.isEnd) を追加して3種十字爆風バリアントをホスト側と完全整合
  *   - v2.0 (Phase 26): 縦型スクロールボンバーマン専用マルチ受信ハンドラ一元結線・リモートプレイヤー＆敵補間・ホスト権威 BOMB_REQ / REMOTE_REQ 検証＆ゲスト 350ms 予測爆弾ロールバック・起爆リモート再現・残り時間 tl 平滑同期・Late Join 209bit盤面復元・対人自己判定被弾申告・1〜4位決着受信・4色連動チャット弾幕受信を実装
  *
@@ -21,6 +21,7 @@ import {
   CELL_TYPE,
   BOMB_FUSE_SEC,
   BLAST_DURATION_SEC,
+  BRICK_BLAST_BLOCK_SEC,
   REVEAL_PROTECT_SEC,
   FIRE_MIN,
   FIRE_MAX,
@@ -486,6 +487,9 @@ function replayRemoteDetonation(det) {
       const idx = gridIndex(c, r, cols);
       if (stageRuntime.grid[idx] === CELL_TYPE.SOFT_BRICK) {
         stageRuntime.grid[idx] = CELL_TYPE.EMPTY;
+        if (stageRuntime.brickBlastBlockUntil) {
+          stageRuntime.brickBlastBlockUntil[idx] = simNow + BRICK_BLAST_BLOCK_SEC;
+        }
         stageRuntime.softBrickCount = Math.max(0, stageRuntime.softBrickCount - 1);
         destroySoftBrickVisual(c, r);
         sound.playBrickBreak(`rbrick_${c}_${r}`);
