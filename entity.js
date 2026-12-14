@@ -1,14 +1,15 @@
 /**
  * entity.js
- * @version v3.0 (Blast-Clear Trap Spawn Queue, Center Sequential Pop-Up with 0.38s Full Grace & Instant Door Reseal - Phase T3)
+ * @version v3.1 (Delegate Cross-Blast, Brick Destruction & Blast Visuals to bomb_blast_core.js SSOT with Unified killEnemyByBlast & Post-Blast WALLPASS Hit - Phase K4)
  * @changes
- *   - constants.js (v2.8) から TRAP_SPAWN_INTERVAL_SEC / TRAP_ENEMY_SPAWN_GRACE_SEC をインポート
- *   - 従来の即時・広範囲ワープ関数 spawnTrapEnemiesAround() を廃止し、爆風クリア待機キュー登録 enqueueTrapEnemyWave()（同一セル重複登録防止・開錠済み扉の 0.000s 即時再封印付き）および固定物理更新 updatePendingTrapSpawns(dt)（対象マス上の爆風完全消滅から 0.04s 後に 0.22s 間隔で扉／アイテム跡地中心から1体ずつ空き方向ラウンドロビン選出でポップアップ出現）へ刷新
- *   - 出現ポップアップ猶予 en.spawnGraceTimer（0.38s）中は移動なし・自機接触なし・爆風無敵（スポーンキル稼ぎ＆極小サイズ撃破演出バグを物理防止）＋床下弧ポップアップアニメ＆終了時の正規 meta.scale 確定復元を実装
- *   - updateStageTimeAndDoor() の扉開錠判定へ stageRuntime.pendingTrapSpawns.length === 0 条件を追加し、triggerTimeoutPontanWave() / debugClearAllEnemies() でのキュー確実クリアおよびフローティング表記の定数連動（DOOR TRAP! x4 / ITEM TRAP! x4）を統合
- *   - 上記扉／アイテム誤爆トラップ刷新およびヘッダー来歴以外の崩壊中ソフトレンガ爆風遮蔽記録・直前爆弾すり抜け防止・0.56u接触＆爆弾シールド・自然等速爆風 updateBlastsVisualOnly()・ソロ制限時間＆ポンタン襲来・ボーナス面30秒進行・爆弾起爆＆ドミノ誘爆・初代3Dギザギザ十字爆風4段階キレ＆26Hz反転アニメ・敵8種AI・デバッグ検証ヘルパーは v2.9 のまま 100% 維持
+ *   - Phase K1 で新設した bomb_blast_core.js (v1.0) から executeCrossBlast / animateBlastMesh / updateBlastsVisualOnly をインポートし、main.js 無修正互換維持のため updateBlastsVisualOnly を再エクスポート
+ *   - 敵爆風撃破の二重実装を解消する単一ヘルパー killEnemyByBlast() を抽出し、通常爆風ヒット（updateBlasts）と破壊レンガ内部の壁通過敵撃破（detonateBomb の onBrickBroken フック）の両方から共通利用
+ *   - detonateBomb() の十字爆風展開＆レンガ破壊処理を executeCrossBlast() へ委譲（レンガ破壊マスは実体爆風なし・レンガ裏の敵/自機同時撃破バグを根治）し、破壊レンガ内部の WALLPASS 自機/CPU被弾はビットマスクへ遅延記録して全4方向完遂後に発火することで途中フェーズ遷移による倒れ方向＆盤面不整合を物理遮断
+ *   - bomb_blast_core.js へ移設済みの animateBlastMesh() / updateBlastsVisualOnly() 本体・BLAST_DIST_DELAY_SEC および不要 import（TILE_SIZE / BOMB_FUSE_SEC / BLAST_DURATION_SEC / BRICK_BLAST_BLOCK_SEC / acquireBlastMesh / revealItemVisual / computeCrossBlastCells）をクリーン整理
+ *   - 上記 bomb_blast_core.js 委譲およびヘッダー来歴以外の爆風クリア待機トラップキュー・0.38s ポップアップ猶予・開錠扉即時再封印・敵8種AI・直前爆弾すり抜け防止・0.56u接触＆爆弾シールド・ソロ制限時間＆ポンタン襲来・ボーナス面30秒進行・デバッグ検証ヘルパー3種は v3.0 のまま 100% 維持
  *
  * @history
+ *   - v3.0 (Phase T3): 扉／アイテム誤爆トラップを爆風クリア待機キュー＆中心順次ポップアップ（0.22s間隔・空き方向ラウンドロビン・0.38s移動/接触/爆風無敵猶予・開錠扉0.000s即時再封印）へ刷新
  *   - v2.9 (Phase B5): constants.js (v2.7) の BRICK_BLAST_BLOCK_SEC をインポートし、detonateBomb() でソフトレンガ破壊瞬間に stageRuntime.brickBlastBlockUntil[idx] = simNow + BRICK_BLAST_BLOCK_SEC を記録して崩壊中レンガ誘爆貫通を物理遮断
  *   - v2.8 (Phase N5): 敵移動の forwardOffset ガード＆滑らか反転押し戻し・0.56u接触＆別セル爆弾シールド保護・敵撃破時過剰粒子削減＆colorHex委譲・自然等速爆風 updateBlastsVisualOnly(dt) 追加を実装
  *   - v2.7 (Refactor Phase RF12): ソロ通常面限定シークレットボーナス3種の集計を secret_bonus.js へ、マルチ対戦専用ルール一式を multi_match.js へ委譲してスリム化
@@ -20,21 +21,17 @@
  *   - v2.1 (Phase 30): Stage B マルチプレイ ホスト権威／ゲスト描画分岐・対人自己判定主義（hurtPlayerSlot / killerSlot 伝播）・マルチ敵最寄り追跡・180秒サバイバル/スコア1〜4位決着判定を実装
  *   - v2.0 (Phase 12): 縦型スクロールボンバーマン専用の爆弾・0.05sドミノ誘爆・十字爆風・ソフトレンガ・出口扉・敵8種AI（壁通過リフトアップ・ポンタン炎）・200秒ポンタン襲来・30秒無敵ボーナス面・デバッグ検証ヘルパー3種を実装
  *
- * Tier 3 業務モジュール：爆弾・十字爆風・敵8種AI・ソロ扉＆制限時間進行・デバッグ検証アクション管理
+ * Tier 3 業務モジュール：爆弾起爆進行・爆風ヒット判定・敵8種AI・ソロ扉＆制限時間進行・デバッグ検証アクション管理
  */
 
 import {
   ENABLE_DEBUG_TOOLS,
   MAX_PLAYERS,
-  TILE_SIZE,
   CELL_TYPE,
   DIRS_4,
   PLAYER_RADIUS,
-  BOMB_FUSE_SEC,
   BOMB_WARN_SEC,
   BOMB_CHAIN_DELAY_SEC,
-  BLAST_DURATION_SEC,
-  BRICK_BLAST_BLOCK_SEC,
   REVEAL_PROTECT_SEC,
   DOOR_BLAST_COOLDOWN_SEC,
   DOOR_BLAST_SPAWN_COUNT,
@@ -74,7 +71,6 @@ import {
 import { sound } from './audio.js?v=1';
 import { getBombBodyMaterial } from './materials.js?v=1';
 import {
-  acquireBlastMesh,
   releaseBlastMesh,
   releaseBombMesh,
   destroySoftBrickVisual,
@@ -83,18 +79,22 @@ import {
   setDoorOpenVisual,
   spawnEnemyEntity,
   spawnItemEntity,
-  revealItemVisual,
   removeEntityMesh,
   spawnParticles
 } from './world.js?v=1';
 
 import {
-  computeCrossBlastCells,
   isCellBlockedForActor,
   expLerp,
   expLerpAngle,
   circleIntersectsSquareXZ
 } from './physics.js?v=1';
+
+import {
+  executeCrossBlast,
+  animateBlastMesh,
+  updateBlastsVisualOnly
+} from './bomb_blast_core.js?v=1';
 
 import {
   triggerHazardReaction
@@ -119,6 +119,9 @@ import {
 
 import { NetworkManager } from './network.js?v=1';
 
+// main.js の無修正互換維持のための再エクスポート
+export { updateBlastsVisualOnly };
+
 /* ============================================================================
  * 1. 内部定数・事前確保ワークバッファ（GCスパイク根絶）
  * ========================================================================== */
@@ -137,9 +140,6 @@ const ENEMY_UTURN_OFFSET_CLAMP = 0.14;
 
 /** 爆風セルの当たり判定半幅（1.0u マスよりわずかに絞り角かすり理不尽死を防止） */
 const BLAST_HIT_HALF = 0.41;
-
-/** 爆風の距離あたり展開ディレイ（秒：火力5先端でも 0.04s ≒ 2.4F で視覚と判定を両立） */
-const BLAST_DIST_DELAY_SEC = 0.008;
 
 /** 扉／アイテム誤爆トラップの爆風消滅後マージン（秒）および床下ポップアップ弧高さ */
 const TRAP_BLAST_CLEAR_MARGIN_SEC = 0.04;
@@ -508,11 +508,63 @@ function updatePendingTrapSpawns(dt) {
 }
 
 /* ============================================================================
- * 4. 爆弾起爆 ＆ ドミノ誘爆 ＆ 爆風更新（マルチ：ホスト権威／ゲスト描画分岐）
+ * 4. 敵爆風撃破共通ヘルパー ＆ 爆弾起爆（bomb_blast_core.js 委譲）＆ 爆風ヒット更新
  * ========================================================================== */
 
 /**
- * 1個の爆弾を起爆し、4方向十字爆風生成・レンガ破壊・崩壊中爆風遮蔽記録・アイテム/扉露出・誘爆予約・ソロシークレット条件判定を実行
+ * 爆風（通常爆風ヒット／破壊レンガ内部の壁通過敵ヒット共通）による敵1体の撃破処理を一元実行する
+ * - 出現ポップアップ猶予（spawnGraceTimer > 0）中は爆風無敵、blastSeq で1ヒット保証
+ * @param {object} en
+ * @param {number} enemyIdx entities.enemies 内のインデックス
+ * @param {number} chainId
+ * @param {number} ownerSlot
+ * @param {number} blastSeq
+ * @param {boolean} isMulti
+ * @returns {boolean} 実際に撃破が成立した場合 true
+ */
+function killEnemyByBlast(en, enemyIdx, chainId, ownerSlot, blastSeq, isMulti) {
+  if (!en || !en.alive) return false;
+  if (en.spawnGraceTimer > 0) return false;
+  if (en.lastHitBlastSeq === blastSeq) return false;
+
+  en.lastHitBlastSeq = blastSeq;
+  en.alive = false;
+  const ex = en.x;
+  const ez = en.z;
+  const baseScore = en.score || 100;
+  const isDoorPenalty = Boolean(en.fromDoorPenalty);
+  const enemyMeta = ENEMY_META[en.type];
+  const colorHex = enemyMeta ? enemyMeta.bodyHex : 0xf97316;
+
+  // 消滅時の既存粒子1回へ演出を集約するため、撃破 0.00s 目の過剰粒子は出さず colorHex を委譲
+  if (en.mesh) {
+    startEnemyDeathAnimation(en.mesh, colorHex);
+    en.mesh = null;
+  }
+  swapRemoveAt(entities.enemies, enemyIdx);
+
+  if (!isMulti && isDoorPenalty && stageRuntime.doorBonusScoreCount >= DOOR_BONUS_ENEMY_SCORE_CAP) {
+    sound.playEnemyKill(1);
+    enqueueFloatText(ex, 0.95, ez, 'KO!', 'sky');
+  } else {
+    if (!isMulti && isDoorPenalty) {
+      stageRuntime.doorBonusScoreCount += 1;
+    }
+    const res = awardChainKillScore(chainId, baseScore, ex, 0.95, ez, ownerSlot);
+    sound.playEnemyKill(res.killIndex);
+  }
+
+  // ソロ通常面限定シークレット（DEV STAR）：ソフトレンガ無破壊のまま敵3体撃破で出現（secret_bonus.js 委譲）
+  if (!isMulti) {
+    recordSecretEnemyKilled();
+  }
+  return true;
+}
+
+/**
+ * 1個の爆弾を起爆し、bomb_blast_core.js の executeCrossBlast() へ十字爆風生成＆レンガ破壊を委譲する
+ * - 破壊レンガ内部に潜んでいた壁通過敵は killEnemyByBlast() で正当撃破
+ * - 破壊レンガ内部の WALLPASS 自機/CPU被弾は全4方向完遂後に遅延発火し、途中フェーズ遷移の不整合を物理遮断
  * ※マルチモードではホスト権威のみが実行し、NetworkManager.sendDetonate() で全ゲストへ即時通知
  * @param {object} bomb
  * @param {boolean} isMulti
@@ -531,84 +583,46 @@ function detonateBomb(bomb, isMulti) {
   const chainDepth = Math.max(0, Math.floor(safeFinite(bomb.chainDepth, 0)));
   const blastSeq = stageRuntime.nextBlastSeq++;
   const cols = stageRuntime.cols || 11;
-  const rows = stageRuntime.rows || (isMulti ? 19 : 25);
+  const rows = stageRuntime.rows || (isMulti ? 19 : 35);
 
   // Stage B マルチ・ホスト権威：起爆イベントを全ゲストへ即時バイパス送信
   if (isMulti && NetworkManager.isHost) {
     NetworkManager.sendDetonate(bomb, chainId, chainDepth);
   }
 
-  sound.playExplode(chainDepth, `bomb_${bomb.id}`);
-  gameState.shakeTimer = Math.max(gameState.shakeTimer, chainDepth > 0 ? 0.19 : 0.14);
-
-  // 中心スパークパーティクル
-  spawnParticles(bomb.x, 0.45, bomb.z, 0xfbbf24, 14, 5.8);
-  spawnParticles(bomb.x, 0.45, bomb.z, 0xf97316, 10, 5.2);
-
   // ソロ通常面限定シークレット（RETRO PAD）：爆弾炸裂回数＆ドミノ誘爆回数の集計（secret_bonus.js 委譲）
   if (!isMulti) {
     recordSecretBombDetonation(chainDepth);
   }
 
-  // 4方向十字爆風レイキャスト（ゼロアロケーション）
-  const ray = computeCrossBlastCells(bomb.col, bomb.row, bomb.fireRange);
-  const simNow = gameState.simTimeSec;
+  /** 破壊レンガ内部で被弾した WALLPASS 自機/CPU のスロットビットマスク（全4方向完遂後に遅延発火） */
+  let pendingBrickVictimMask = 0;
 
-  for (let i = 0; i < ray.count; i++) {
-    const cellInfo = ray.cells[i];
-    const c = cellInfo.col;
-    const r = cellInfo.row;
-    const wx = gridToWorldX(c, cols);
-    const wz = gridToWorldZ(r, rows);
-
-    // 1) 爆風エンティティ生成（O(1) プールから3種形状・向き設定付きで借り出し）
-    const blastMesh = acquireBlastMesh(wx, wz, cellInfo.dirIdx, cellInfo.isEnd);
-    entities.blasts.push({
-      col: c,
-      row: r,
-      x: wx,
-      z: wz,
-      dirIdx: cellInfo.dirIdx,
-      dist: cellInfo.dist,
-      isEnd: cellInfo.isEnd,
-      life: BLAST_DURATION_SEC,
-      maxLife: BLAST_DURATION_SEC,
-      blastSeq,
-      chainId,
+  executeCrossBlast(
+    {
+      originCol: bomb.col,
+      originRow: bomb.row,
+      fireRange: bomb.fireRange,
       ownerSlot: bomb.ownerSlot,
-      alive: true,
-      mesh: blastMesh
-    });
-
-    // 2) ソフトブロック（レンガ）破壊 ＆ 隠しアイテム・出口扉の露出
-    if (cellInfo.hitBrick) {
-      const idx = gridIndex(c, r, cols);
-      if (stageRuntime.grid[idx] === CELL_TYPE.SOFT_BRICK) {
-        stageRuntime.grid[idx] = CELL_TYPE.EMPTY;
-        if (stageRuntime.brickBlastBlockUntil) {
-          stageRuntime.brickBlastBlockUntil[idx] = simNow + BRICK_BLAST_BLOCK_SEC;
-        }
-        stageRuntime.softBrickCount = Math.max(0, stageRuntime.softBrickCount - 1);
-        destroySoftBrickVisual(c, r);
-        sound.playBrickBreak(`brick_${c}_${r}`);
-
-        // ソロ通常面限定シークレット（DEV STAR 無破壊判定＆MASTER CROWN 全破壊トリガー：secret_bonus.js 委譲）
+      chainId,
+      chainDepth,
+      blastSeq,
+      soundKey: `bomb_${bomb.id}`,
+      brickSoundPrefix: 'brick',
+      sparkAmberCount: 14,
+      sparkOrangeCount: 10,
+      shakeBase: 0.14,
+      shakeChain: 0.19,
+      isMulti
+    },
+    {
+      onBrickBroken(c, r, wx, wz, bSeq, cId, simNow) {
+        // 1) ソロ通常面限定シークレット（DEV STAR 無破壊判定＆MASTER CROWN 全破壊トリガー）
         if (!isMulti) {
           recordSecretBrickBroken();
         }
 
-        // 隠しアイテムが埋まっていれば露出（同連鎖誘爆から守る保護タイマー付与）
-        for (let k = 0; k < entities.items.length; k++) {
-          const it = entities.items[k];
-          if (it && !it.revealed && !it.collected && !it.destroyed && it.col === c && it.row === r) {
-            it.revealed = true;
-            it.revealProtectUntil = simNow + REVEAL_PROTECT_SEC;
-            revealItemVisual(it);
-            spawnParticles(wx, 0.45, wz, 0xfef08a, 10, 4.4);
-          }
-        }
-
-        // 出口の扉が埋まっていれば露出（ソロ通常面のみ）
+        // 2) 出口の扉が埋まっていれば露出（ソロ通常面のみ）
         const door = stageRuntime.door;
         if (!isMulti && door.exists && !door.revealed && door.col === c && door.row === r) {
           door.revealed = true;
@@ -617,67 +631,119 @@ function detonateBomb(bomb, isMulti) {
           sound.playDoorReveal();
           spawnParticles(wx, 0.35, wz, 0x38bdf8, 12, 4.6);
         }
-      }
-      continue;
-    }
 
-    // 3) 爆風到達マス上の他の生存爆弾へドミノ誘爆を予約
-    for (let b = 0; b < entities.bombs.length; b++) {
-      const other = entities.bombs[b];
-      if (!other || !other.alive) continue;
-      if (other.col === c && other.row === r) {
-        if (other.chainId === 0) {
-          other.chainId = chainId;
+        // 3) 破壊レンガ内部 (c, r) に潜んでいた壁通過敵（コンドリア/オバピー/ポンタン）を正当撃破
+        for (let e = entities.enemies.length - 1; e >= 0; e--) {
+          const en = entities.enemies[e];
+          if (!en || !en.alive || !en.wallPass) continue;
+          const enCol = worldToGridCol(en.x, cols);
+          const enRow = worldToGridRow(en.z, rows);
+          if (enCol === c && enRow === r) {
+            killEnemyByBlast(en, e, cId, bomb.ownerSlot, bSeq, isMulti);
+          }
         }
-        other.chainDepth = Math.max(other.chainDepth || 0, chainDepth + 1);
-        other.fuseTimer = Math.min(other.fuseTimer, BOMB_CHAIN_DELAY_SEC);
-      }
-    }
 
-    // 4) すでに露出済みのパワーアップアイテムへの爆風誤爆
-    for (let k = 0; k < entities.items.length; k++) {
-      const it = entities.items[k];
-      if (!it || !it.revealed || it.collected || it.destroyed) continue;
-      if (it.col === c && it.row === r && simNow >= it.revealProtectUntil) {
-        it.destroyed = true;
-        if (it.mesh) {
-          removeEntityMesh(it.mesh);
-          it.mesh = null;
+        // 4) 破壊レンガ内部 (c, r) に潜んでいた WALLPASS 自機/CPU を遅延被弾マスクへ記録（全4方向完遂後に発火）
+        const lp = getLocalPlayer();
+        if (lp && lp.alive && !lp.isDead && lp.hasWallPass) {
+          if (worldToGridCol(lp.x, cols) === c && worldToGridRow(lp.z, rows) === r) {
+            pendingBrickVictimMask |= (1 << lp.slot);
+          }
         }
-        sound.playItemBlast();
-        spawnParticles(wx, 0.50, wz, 0xf43f5e, 14, 5.2);
-        if (!isMulti) {
-          // ソロ：アイテム消滅＋爆風クリア後に跡地中心から4体順次ポップアップ出現
-          const itemMeta = ITEM_META[it.type];
-          const penaltyEnemy = (itemMeta && itemMeta.blastEnemy) ? itemMeta.blastEnemy : ENEMY_TYPES.BALLOM;
+        if (isMulti && NetworkManager.isHost) {
+          for (let s = 0; s < MAX_PLAYERS; s++) {
+            const cpu = players[s];
+            if (!cpu || !cpu.active || !cpu.isAI || !cpu.alive || cpu.isDead || !cpu.hasWallPass) continue;
+            if (worldToGridCol(cpu.x, cols) === c && worldToGridRow(cpu.z, rows) === r) {
+              pendingBrickVictimMask |= (1 << s);
+            }
+          }
+        }
+      },
+
+      onBlastCell(c, r, wx, wz, _cellInfo, _bSeq, cId, simNow) {
+        // 1) 爆風到達マス上の他の生存爆弾へドミノ誘爆を予約
+        for (let b = 0; b < entities.bombs.length; b++) {
+          const other = entities.bombs[b];
+          if (!other || !other.alive) continue;
+          if (other.col === c && other.row === r) {
+            if (other.chainId === 0) {
+              other.chainId = cId;
+            }
+            other.chainDepth = Math.max(other.chainDepth || 0, chainDepth + 1);
+            other.fuseTimer = Math.min(other.fuseTimer, BOMB_CHAIN_DELAY_SEC);
+          }
+        }
+
+        // 2) すでに露出済みのパワーアップアイテムへの爆風誤爆
+        for (let k = 0; k < entities.items.length; k++) {
+          const it = entities.items[k];
+          if (!it || !it.revealed || it.collected || it.destroyed) continue;
+          if (it.col === c && it.row === r && simNow >= it.revealProtectUntil) {
+            it.destroyed = true;
+            if (it.mesh) {
+              removeEntityMesh(it.mesh);
+              it.mesh = null;
+            }
+            sound.playItemBlast();
+            spawnParticles(wx, 0.50, wz, 0xf43f5e, 14, 5.2);
+            if (!isMulti) {
+              // ソロ：アイテム消滅＋爆風クリア後に跡地中心から4体順次ポップアップ出現
+              const itemMeta = ITEM_META[it.type];
+              const penaltyEnemy = (itemMeta && itemMeta.blastEnemy) ? itemMeta.blastEnemy : ENEMY_TYPES.BALLOM;
+              triggerHazardReaction('surprised');
+              enqueueFloatText(wx, 1.30, wz, `ITEM TRAP! x${DOOR_BLAST_SPAWN_COUNT}`, 'rose');
+              enqueueTrapEnemyWave(penaltyEnemy, c, r, DOOR_BLAST_SPAWN_COUNT, false);
+            }
+          }
+        }
+
+        // 3) すでに露出済みの出口扉への爆風誤爆（ソロ通常面のみ：爆風クリア後に扉中心から4体順次ポップアップ出現・クールダウン3.0s付き）
+        const door = stageRuntime.door;
+        if (
+          !isMulti &&
+          door.exists &&
+          door.revealed &&
+          door.col === c &&
+          door.row === r &&
+          simNow >= door.revealProtectUntil &&
+          door.blastCooldown <= 0
+        ) {
+          door.blastCooldown = DOOR_BLAST_COOLDOWN_SEC;
+          const stageItemType = stageRuntime.stageDef ? stageRuntime.stageDef.itemType : null;
+          const stageItemMeta = stageItemType ? ITEM_META[stageItemType] : null;
+          const doorEnemy = (stageItemMeta && stageItemMeta.blastEnemy) ? stageItemMeta.blastEnemy : ENEMY_TYPES.BALLOM;
+
+          sound.playItemBlast();
           triggerHazardReaction('surprised');
-          enqueueFloatText(wx, 1.30, wz, `ITEM TRAP! x${DOOR_BLAST_SPAWN_COUNT}`, 'rose');
-          enqueueTrapEnemyWave(penaltyEnemy, c, r, DOOR_BLAST_SPAWN_COUNT, false);
+          spawnParticles(wx, 0.45, wz, 0xf43f5e, 14, 5.2);
+          enqueueFloatText(wx, 1.35, wz, `DOOR TRAP! x${DOOR_BLAST_SPAWN_COUNT}`, 'rose');
+          enqueueTrapEnemyWave(doorEnemy, c, r, DOOR_BLAST_SPAWN_COUNT, true);
         }
       }
     }
+  );
 
-    // 5) すでに露出済みの出口扉への爆風誤爆（ソロ通常面のみ：爆風クリア後に扉中心から4体順次ポップアップ出現・クールダウン3.0s付き）
-    const door = stageRuntime.door;
-    if (
-      !isMulti &&
-      door.exists &&
-      door.revealed &&
-      door.col === c &&
-      door.row === r &&
-      simNow >= door.revealProtectUntil &&
-      door.blastCooldown <= 0
-    ) {
-      door.blastCooldown = DOOR_BLAST_COOLDOWN_SEC;
-      const stageItemType = stageRuntime.stageDef ? stageRuntime.stageDef.itemType : null;
-      const stageItemMeta = stageItemType ? ITEM_META[stageItemType] : null;
-      const doorEnemy = (stageItemMeta && stageItemMeta.blastEnemy) ? stageItemMeta.blastEnemy : ENEMY_TYPES.BALLOM;
+  // 全4方向の爆風生成・レンガ破壊・誘爆予約が完全確定してから、破壊レンガ内 WALLPASS 被弾を発火
+  if (pendingBrickVictimMask !== 0 && gameState.phase === 'playing') {
+    const lp = getLocalPlayer();
+    if (lp && ((pendingBrickVictimMask & (1 << lp.slot)) !== 0)) {
+      if (isMulti) {
+        hurtPlayerSlot(lp.slot, 'blast', bomb.ownerSlot);
+      } else {
+        hurtPlayer('blast');
+      }
+      if (gameState.phase !== 'playing') return;
+    }
 
-      sound.playItemBlast();
-      triggerHazardReaction('surprised');
-      spawnParticles(wx, 0.45, wz, 0xf43f5e, 14, 5.2);
-      enqueueFloatText(wx, 1.35, wz, `DOOR TRAP! x${DOOR_BLAST_SPAWN_COUNT}`, 'rose');
-      enqueueTrapEnemyWave(doorEnemy, c, r, DOOR_BLAST_SPAWN_COUNT, true);
+    if (isMulti && NetworkManager.isHost) {
+      for (let s = 0; s < MAX_PLAYERS; s++) {
+        if ((pendingBrickVictimMask & (1 << s)) === 0) continue;
+        const cpu = players[s];
+        if (!cpu || !cpu.active || !cpu.isAI || !cpu.alive || cpu.isDead) continue;
+        hurtPlayerSlot(s, 'blast', bomb.ownerSlot);
+        if (gameState.phase !== 'playing') return;
+      }
     }
   }
 }
@@ -757,121 +823,13 @@ function updateBombs(dt, isMulti, isMultiGuest) {
     if (!isMultiGuest && b.fuseTimer <= 0) {
       detonateBomb(b, isMulti);
       swapRemoveAt(entities.bombs, i);
+      if (gameState.phase !== 'playing') return;
     }
   }
 }
 
 /**
- * 1セル分の初代ボンバーマン忠実 3D ギザギザ十字爆風メッシュへ、実機リズムの4段階キレ＆約26Hz交互反転を適用（ゼロアロケーション）
- * - 段階1 (p < 0.14): 距離ディレイ 0.008s 後に根元ピボット基準で鋭く突き抜け（len 0.50→1.00, thick 0.62→1.08）
- * - 段階2 (p < 0.44): 極太ピーク＆約26Hz交互位相反転フリッカー（thick 1.12 / 1.04）
- * - 段階3 (p < 0.72): 中太ホールド＆交互位相反転フリッカー（thick 0.86 / 0.78）
- * - 段階4 (p >= 0.72): 長さ 1.00 固定のまま太さ軸のみを 1本線（0.12）へ鋭く細絞り収束（千切れ 0.000u）
- * - 全反転を det=+1 回転（中間/先端: rotation.z = 0/π、中心: rotation.y = 0/π/2）で行い、裏面カリング消滅と上面段差崩れを完全防止
- *
- * @param {object} bl
- * @param {number} simTimeSec
- */
-function animateBlastMesh(bl, simTimeSec) {
-  const mesh = bl.mesh;
-  if (!mesh) return;
-
-  const maxLife = Math.max(0.01, safeFinite(bl.maxLife, BLAST_DURATION_SEC));
-  const elapsed = Math.max(0, maxLife - safeFinite(bl.life, 0));
-  const dist = Math.max(0, safeFinite(bl.dist, 0));
-  const delay = dist * BLAST_DIST_DELAY_SEC;
-  const effDuration = Math.max(0.05, maxLife - delay);
-  const p = clamp((elapsed - delay) / effDuration, 0, 1);
-
-  // 初代実機風の約26Hz交互位相反転フラグ（セル位置ごとに位相をずらし生き生きと波打たせる）
-  const flipPhase = (Math.floor(simTimeSec * 26.0) + Math.floor(dist) + bl.col + bl.row) & 1;
-
-  let thickScale = 1.0;
-  let lenScale = 1.0;
-
-  if (p < 0.14) {
-    // ① 鋭い展開・突き抜け（出現0フレーム目から中太で描画し判定と視覚を同期）
-    const u = p / 0.14;
-    thickScale = 0.62 + u * 0.46; // 0.62 -> 1.08
-    lenScale = 0.50 + u * 0.50;   // 0.50 -> 1.00
-  } else if (p < 0.44) {
-    // ② 極太ピーク（初代最大膨張フレーム＋バチバチ反転脈動）
-    thickScale = flipPhase ? 1.12 : 1.04;
-    lenScale = 1.00;
-  } else if (p < 0.72) {
-    // ③ 中太ホールド（キレのある段差減衰＋バチバチ反転）
-    thickScale = flipPhase ? 0.86 : 0.78;
-    lenScale = 1.00;
-  } else {
-    // ④ 連結維持（長さ 1.00 固定）・太さ軸のみを1本線（0.12）へ鋭く細絞り収束
-    const u = (p - 0.72) / 0.28;
-    thickScale = 0.12 + (1.0 - u) * 0.60; // 0.72 -> 0.12
-    lenScale = 1.00;
-  }
-
-  // 不透明3層上下対称段差（外 0.14 / 中 0.22 / 芯 0.28）が潰れない厚みスケール下限（0.45）を厳守
-  const heightScale = clamp(0.68 + thickScale * 0.32, 0.45, 1.12);
-  const refs = mesh.userData && mesh.userData.blastRefs;
-
-  if (!refs) {
-    mesh.scale.set(thickScale, heightScale, lenScale);
-    return;
-  }
-
-  const variant = mesh.userData.blastVariant || 'center';
-
-  if (variant === 'center') {
-    refs.center.scale.set(thickScale, heightScale, thickScale);
-    refs.center.rotation.y = flipPhase ? Math.PI * 0.5 : 0;
-  } else if (variant === 'tip') {
-    refs.tipPivot.scale.set(thickScale, heightScale, lenScale);
-    refs.tipPivot.rotation.z = flipPhase ? Math.PI : 0;
-  } else {
-    refs.midPivot.scale.set(thickScale, heightScale, lenScale);
-    refs.midPivot.rotation.z = flipPhase ? Math.PI : 0;
-  }
-}
-
-/**
- * ミス／ゲームオーバー余韻中に当たり判定を一切行わず、残存爆風を自然等速（1.0x）で燃え尽きさせプールへ返却する
- * （main.js の phase === 'miss' / 'gameover' 描画分岐から呼び出し、爆風凍結バグを解消）
- * @param {number} dt 秒（描画経過時間）
- */
-export function updateBlastsVisualOnly(dt) {
-  if (entities.blasts.length === 0) return;
-
-  const safeDt = clamp(safeFinite(dt, 0), 0, 0.05);
-  if (safeDt <= 0) return;
-
-  const baseSimSec = safeFinite(gameState.simTimeSec, 0);
-
-  for (let i = entities.blasts.length - 1; i >= 0; i--) {
-    const bl = entities.blasts[i];
-    if (!bl || !bl.alive) {
-      if (bl && bl.mesh) releaseBlastMesh(bl.mesh);
-      swapRemoveAt(entities.blasts, i);
-      continue;
-    }
-
-    bl.life -= safeDt;
-    if (bl.life <= 0) {
-      bl.alive = false;
-      if (bl.mesh) {
-        releaseBlastMesh(bl.mesh);
-        bl.mesh = null;
-      }
-      swapRemoveAt(entities.blasts, i);
-      continue;
-    }
-
-    const maxLife = Math.max(0.01, safeFinite(bl.maxLife, BLAST_DURATION_SEC));
-    const elapsed = Math.max(0, maxLife - safeFinite(bl.life, 0));
-    animateBlastMesh(bl, baseSimSec + elapsed);
-  }
-}
-
-/**
- * 継続中の全十字爆風を更新（敵撃破＆連鎖倍率＆自然演出・ポップアップ猶予中無敵・DEV STAR 判定・対人自己判定主義プレイヤー被弾・初代実機4段階キレ＆26Hz反転アニメ＆プール返却）
+ * 継続中の全十字爆風を更新（敵撃破＆連鎖倍率・ポップアップ猶予中無敵・対人自己判定主義プレイヤー被弾・初代実機4段階キレ＆26Hz反転アニメ＆プール返却）
  * @param {number} dt 秒
  * @param {boolean} isMulti
  * @param {boolean} isMultiGuest
@@ -901,7 +859,7 @@ function updateBlasts(dt, isMulti, isMultiGuest) {
       continue;
     }
 
-    // 1) 敵キャラクターとの当たり判定（ソロおよびマルチ・ホスト権威のみ：blastSeq で1ヒット保証・ポップアップ猶予中は爆風無敵）
+    // 1) 敵キャラクターとの当たり判定（ソロおよびマルチ・ホスト権威のみ：killEnemyByBlast へ一元集約）
     if (!isMultiGuest) {
       for (let e = entities.enemies.length - 1; e >= 0; e--) {
         const en = entities.enemies[e];
@@ -910,37 +868,7 @@ function updateBlasts(dt, isMulti, isMultiGuest) {
         if (en.lastHitBlastSeq === bl.blastSeq) continue;
 
         if (circleIntersectsSquareXZ(en.x, en.z, ENEMY_HIT_RADIUS, bl.x, bl.z, BLAST_HIT_HALF)) {
-          en.lastHitBlastSeq = bl.blastSeq;
-          en.alive = false;
-          const ex = en.x;
-          const ez = en.z;
-          const baseScore = en.score || 100;
-          const isDoorPenalty = Boolean(en.fromDoorPenalty);
-          const enemyMeta = ENEMY_META[en.type];
-          const colorHex = enemyMeta ? enemyMeta.bodyHex : 0xf97316;
-
-          // 消滅時の既存粒子1回へ演出を集約するため、撃破 0.00s 目の過剰粒子は出さず colorHex を委譲
-          if (en.mesh) {
-            startEnemyDeathAnimation(en.mesh, colorHex);
-            en.mesh = null;
-          }
-          swapRemoveAt(entities.enemies, e);
-
-          if (!isMulti && isDoorPenalty && stageRuntime.doorBonusScoreCount >= DOOR_BONUS_ENEMY_SCORE_CAP) {
-            sound.playEnemyKill(1);
-            enqueueFloatText(ex, 0.95, ez, 'KO!', 'sky');
-          } else {
-            if (!isMulti && isDoorPenalty) {
-              stageRuntime.doorBonusScoreCount += 1;
-            }
-            const res = awardChainKillScore(bl.chainId, baseScore, ex, 0.95, ez, bl.ownerSlot);
-            sound.playEnemyKill(res.killIndex);
-          }
-
-          // ソロ通常面限定シークレット（DEV STAR）：ソフトレンガ無破壊のまま敵3体撃破で出現（secret_bonus.js 委譲）
-          if (!isMulti) {
-            recordSecretEnemyKilled();
-          }
+          killEnemyByBlast(en, e, bl.chainId, bl.ownerSlot, bl.blastSeq, isMulti);
         }
       }
     }
@@ -969,7 +897,7 @@ function updateBlasts(dt, isMulti, isMultiGuest) {
       }
     }
 
-    // 4) 初代ボンバーマン忠実 3D ギザギザ十字爆風の4段階キレ＆26Hz交互反転アニメーション
+    // 4) 初代ボンバーマン忠実 3D ギザギザ十字爆風の4段階キレ＆26Hz交互反転アニメーション（bomb_blast_core.js 委譲）
     animateBlastMesh(bl, simTimeSec);
   }
 }

@@ -1,13 +1,14 @@
 /**
  * player_ctrl.js
- * @version v2.5 (Delegation to secret_bonus.js & CPU Bot Extraction Preparation for multi_match.js - Refactor Phase RF10)
+ * @version v2.6 (Delegate Bomb Placement, Count & Remote FIFO Lookup to bomb_blast_core.js SSOT - Phase K3)
  * @changes
- *   - ソロ通常面限定シークレットボーナス関連ロジック（trySpawnStageSecret / updatePlayerSecretConditions / checkSecretBonusPickup）を Phase RF9 で一元集約した ./secret_bonus.js?v=1（updatePlayerSecretProgress）へ委譲
- *   - Phase RF11（multi_match.js）へ分離するマルチ専用空き枠CPUボット制御（_cpuDirCandidates / _cpuCheckOpts / isCellInDangerZone / updateMultiCpuBots）および不要となった import 参照を除去してスリム化
- *   - multi_match.js の空き枠CPUボットから共用する内部ヘルパー2関数（placeBombForActor / checkActorItemPickups）を export 化
- *   - 上記構造リファクタリング以外のローカル自機移動・実速度向き追従（カニ歩き解消）・縦横2音足音・爆弾設置/リモコンFIFO・350ms予測同期・アイテム8種・対人自己判定被弾/0.46sゲームオーバー遅延・敗者アイテムドロップ・扉クリア/ボーナス面/50面ED遷移は v2.4 のまま 100% 維持
+ *   - Phase K1 で新設した bomb_blast_core.js (v1.0) へ爆弾生成・所持数カウント・リモコン FIFO 最古爆弾検索を委譲（countActiveBombsForSlot / findOldestRemoteBombForSlot / createBombEntityAtCell）
+ *   - multi_match.js を無修正のまま 100% 互換維持するため、countActiveBombsForSlot の互換再エクスポートを維持
+ *   - placeBombForActor() 内の重複していた空きマス検証・爆弾重複確認・acquireBombMesh・passThroughMask 構築および tryRemoteDetonateOldestBomb() の FIFO 探索ループと不要 import（BOMB_EXIT_THRESHOLD / CELL_TYPE / gridIndex / acquireBombMesh / findBombAtCell）をクリーン整理
+ *   - 上記 bomb_blast_core.js 委譲およびヘッダー来歴以外のローカル自機移動・実速度向き追従（カニ歩き解消）・縦横2音足音・350ms予測同期・アイテム8種・対人自己判定被弾/0.46sゲームオーバー遅延・敗者アイテムドロップ・シークレット進行委譲・扉クリア/ボーナス面/50面ED遷移は v2.5 のまま 100% 維持
  *
  * @history
+ *   - v2.5 (Refactor Phase RF10): ソロ通常面限定シークレットボーナス関連ロジックを secret_bonus.js へ委譲し、マルチ空き枠CPUボット制御を multi_match.js 分離用に整理・共通ヘルパー2関数を export 化
  *   - v2.4 (Phase G6): updatePlayer() 内の移動中（actualSpeed > 0.35）の向き更新を実移動方向 Math.atan2(lp.vx, lp.vz) へ追従させ、斜め先行入力による壁沿い滑走時のカニ歩きを完全解消
  *   - v2.3 (Phase F7): 移動方向連動の縦横2音足音 sound.playStep(isVertical)・ゲームオーバー開始遅延 0.26 → 0.46 調整・ソロ通常面限定シークレットボーナス出現ヘルパー trySpawnStageSecret() ＆行動条件追跡（B MARK / GODDESS / FIZZ CAN）＆取得処理を統合
  *   - v2.2 (Phase C7): マルチプレイでホスト自機（hurtPlayer）またはホスト管理CPU（hurtPlayerSlot）が撃破された際、world.js の dropDefeatedPlayerItems() で永続強化アイテム（最大3個）を盤面ドロップするよう統合
@@ -26,12 +27,10 @@ import {
   BOMB_INPUT_BUFFER_SEC,
   BOMB_PLACE_COOLDOWN_SEC,
   BOMB_FUSE_SEC,
-  BOMB_EXIT_THRESHOLD,
   FIRE_MIN,
   FIRE_MAX,
   BOMB_MIN,
   BOMB_MAX,
-  CELL_TYPE,
   ITEM_TYPES,
   ITEM_META,
   TOTAL_STAGES,
@@ -49,8 +48,7 @@ import {
   gridToWorldX,
   gridToWorldZ,
   worldToGridCol,
-  worldToGridRow,
-  gridIndex
+  worldToGridRow
 } from './stages.js?v=1';
 
 import {
@@ -73,7 +71,6 @@ import {
 import { sound } from './audio.js?v=1';
 import {
   world3D,
-  acquireBombMesh,
   dropDefeatedPlayerItems,
   removeEntityMesh,
   spawnParticles
@@ -82,9 +79,14 @@ import {
 import {
   moveGridActor,
   updateBombPassThroughMasks,
-  findBombAtCell,
   expLerpAngle
 } from './physics.js?v=1';
+
+import {
+  countActiveBombsForSlot,
+  findOldestRemoteBombForSlot,
+  createBombEntityAtCell
+} from './bomb_blast_core.js?v=1';
 
 import {
   triggerBombPlaceMotion,
@@ -106,6 +108,9 @@ import {
   allocateBombReqId,
   registerPredictedBomb
 } from './net_handlers.js?v=1';
+
+// multi_match.js の無修正互換維持のための再エクスポート
+export { countActiveBombsForSlot };
 
 /* ============================================================================
  * 1. Tier 4 連携コールバック登録 ＆ ローカル自機スロット解決（スロット不変原則）
@@ -173,23 +178,6 @@ function releaseAllInputsSafe() {
  * ========================================================================== */
 
 /**
- * 指定スロットが現在盤面上に設置している生存爆弾数を数える
- * @param {number} ownerSlot
- * @returns {number}
- */
-export function countActiveBombsForSlot(ownerSlot) {
-  let count = 0;
-  const bombs = entities.bombs;
-  for (let i = 0; i < bombs.length; i++) {
-    const b = bombs[i];
-    if (b && b.alive && b.ownerSlot === ownerSlot) {
-      count += 1;
-    }
-  }
-  return count;
-}
-
-/**
  * 指定アクター（ローカル自機またはホスト管理CPUボット）の現在セルへ爆弾を1個設置する共通処理
  * @param {typeof player} actor
  * @param {boolean} isLocalActor
@@ -207,54 +195,23 @@ export function placeBombForActor(actor, isLocalActor) {
   const col = worldToGridCol(actor.x, cols);
   const row = worldToGridRow(actor.z, rows);
 
-  // 壁・レンガの中（壁通過で進入中含む）には設置不可（初代忠実）
-  const cell = stageRuntime.grid[gridIndex(col, row, cols)];
-  if (cell !== CELL_TYPE.EMPTY) return false;
-
-  // 同一セルにすでに爆弾がある場合は設置不可
-  if (findBombAtCell(col, row)) return false;
-
-  const bx = gridToWorldX(col, cols);
-  const bz = gridToWorldZ(row, rows);
-  const mesh = acquireBombMesh(bx, bz);
-  if (!mesh) return false;
-
-  // 設置瞬間にその爆弾へ重なっている全アクティブプレイヤーへ一時すり抜け許可を付与
-  let passMask = 1 << actor.slot;
-  for (let s = 0; s < players.length; s++) {
-    const p = players[s];
-    if (!p || !p.active || !p.alive || p.isDead) continue;
-    if (Math.abs(p.x - bx) < BOMB_EXIT_THRESHOLD && Math.abs(p.z - bz) < BOMB_EXIT_THRESHOLD) {
-      passMask |= (1 << p.slot);
-    }
-  }
-
   const isMulti = gameState.mode === 'multi' && NetworkManager.isMultiplayerActive;
   const isGuestPredict = isMulti && !NetworkManager.isHost && isLocalActor;
 
-  const bomb = {
-    id: isGuestPredict ? 0 : (stageRuntime.nextBombId++),
+  const bomb = createBombEntityAtCell({
     ownerSlot: actor.slot,
     col,
     row,
-    x: bx,
-    z: bz,
-    fireRange: clamp(actor.fireRange, FIRE_MIN, FIRE_MAX),
+    fireRange: actor.fireRange,
     isRemote: Boolean(actor.hasRemote),
     fuseTimer: BOMB_FUSE_SEC,
-    chainId: 0,
-    chainDepth: 0,
-    remoteDetonated: false,
-    passThroughMask: passMask,
-    popTimer: 0.16,
-    sparkTimer: 0.08,
-    placedAtSimSec: gameState.simTimeSec,
     isPredicted: isGuestPredict,
-    alive: true,
-    mesh
-  };
+    ensureOwnerPassThrough: true,
+    skipGridCheck: false,
+    popTimer: 0.16
+  });
+  if (!bomb) return false;
 
-  entities.bombs.push(bomb);
   actor.bombCooldown = BOMB_PLACE_COOLDOWN_SEC;
   actor.placeAnimTimer = 0.20;
   gameState.hudDirty = true;
@@ -281,7 +238,7 @@ export function placeBombForActor(actor, isLocalActor) {
     if (isGuestPredict) {
       const reqId = allocateBombReqId();
       registerPredictedBomb(reqId, bomb);
-      NetworkManager.sendBombReq(reqId, col, row);
+      NetworkManager.sendBombReq(reqId, bomb.col, bomb.row);
     } else if (NetworkManager.isHost) {
       NetworkManager.sendBombAck(0, true, bomb);
     }
@@ -310,21 +267,7 @@ export function tryRemoteDetonateOldestBomb() {
   if (!lp.hasRemote) return false;
 
   const isMulti = gameState.mode === 'multi' && NetworkManager.isMultiplayerActive;
-
-  let oldestBomb = null;
-  let minId = Infinity;
-  const bombs = entities.bombs;
-
-  for (let i = 0; i < bombs.length; i++) {
-    const b = bombs[i];
-    if (!b || !b.alive || b.ownerSlot !== lp.slot) continue;
-    if (b.remoteDetonated || b.isPredicted) continue;
-    if (b.id < minId) {
-      minId = b.id;
-      oldestBomb = b;
-    }
-  }
-
+  const oldestBomb = findOldestRemoteBombForSlot(lp.slot, { ignorePredicted: true });
   if (!oldestBomb) return false;
 
   sound.playRemoteClick();

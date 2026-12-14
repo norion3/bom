@@ -1,15 +1,16 @@
 /**
  * physics.js
- * @version v2.2 (Crumbling Soft-Brick Blast Raycast Blocking for Chain Detonation Safety - Phase B4)
+ * @version v2.3 (Remove computeCrossBlastCells Moved to bomb_blast_core.js for Zero-Cycle Pure Movement/Collision Module - Phase K2)
  * @changes
- *   - computeCrossBlastCells() へ崩壊中ソフトレンガの爆風遮蔽判定（stageRuntime.brickBlastBlockUntil[idx] > gameState.simTimeSec）を追加し、論理盤面が EMPTY でも崩壊中（0.24s）のセルに到達した場合は爆風先端（isEnd = true, hitBrick = false）として停止させることで、同連鎖誘爆による2ブロック貫通およびレンガ陰即死を物理遮断
- *   - 上記 computeCrossBlastCells() の崩壊中レンガ遮蔽およびヘッダー来歴以外の 60Hz 固定タイムステップ・補間ユーティリティ・爆弾脱出マスク・Wall-Aware Smart Axis Resolver・0.42u 角スライド移動・AABB/円判定は v2.1 のまま 100% 維持
+ *   - Phase K1 で新設した bomb_blast_core.js (v1.0) へ十字爆風レイキャスト責務を完全移設したことに伴い、セクション6（MAX_RAYCAST_CELLS / _defaultBlastRayCells / _raycastResult / computeCrossBlastCells）および不要となった DIRS_4 の import をクリーン削除（bomb_blast_core.js → physics.js の厳密片方向 DAG・循環参照 0 件を確立）
+ *   - 上記 computeCrossBlastCells 削除およびヘッダー来歴以外の 60Hz 固定タイムステップ・仮想時計進行・補間ユーティリティ・爆弾脱出マスク・Wall-Aware Smart Axis Resolver・0.42u 角スライド移動・AABB/円判定は v2.2 のまま 100% 維持
  *
  * @history
+ *   - v2.2 (Phase B4): computeCrossBlastCells() へ崩壊中ソフトレンガ（0.24s）の誘爆爆風遮蔽判定を追加
  *   - v2.1 (Phase G5): moveGridActor() をボンバーマン専用「Wall-Aware Smart Axis Resolver」へ刷新し、斜め入力時の単一軸 100% フルスピード移動・先行斜め曲がり・常時稼働 0.42u 角自動スライド補正を実装
  *   - v2.0 (Phase 7): 縦型スクロールボンバーマン用 60Hz固定タイムステップ＆仮想時計・盤面寸法クランプ・爆弾脱出マスク（0.83u）・2軸独立フォールバック＆0.40u角スライド移動・ゼロアロケーション4方向十字爆風レイキャストを実装
  *
- * Tier 2 機構モジュール：固定刻み物理ループ駆動・仮想時計保護・グリッド移動＆角補正・爆風レイキャスト
+ * Tier 2 機構モジュール：固定刻み物理ループ駆動・仮想時計保護・グリッド移動＆角補正・衝突判定
  */
 
 import {
@@ -19,7 +20,6 @@ import {
   PHYSICS_SUBSTEPS,
   TILE_SIZE,
   CELL_TYPE,
-  DIRS_4,
   PLAYER_RADIUS,
   CORNER_ASSIST_THRESHOLD,
   BOMB_EXIT_THRESHOLD,
@@ -701,98 +701,4 @@ export function moveGridActor(actor, inputX, inputZ, speed, dtSec, opts = {}, ou
   out.z = nz;
   out.moved = Math.hypot(nx - curX, nz - curZ) > 0.0005;
   return out;
-}
-
-/* ============================================================================
- * 6. 4方向十字爆風レイキャスト（ゼロアロケーション・ハード壁停止・レンガ1枚＆崩壊中遮蔽停止）
- * ========================================================================== */
-
-/** 事前確保した爆風レイキャスト再利用スロット（最大中心1＋4方向×最大火力5 = 21マス） */
-const MAX_RAYCAST_CELLS = 25;
-const _defaultBlastRayCells = Array.from({ length: MAX_RAYCAST_CELLS }, () => ({
-  col: 0,
-  row: 0,
-  dirIdx: -1,
-  dist: 0,
-  isEnd: false,
-  hitBrick: false
-}));
-
-/**
- * 指定爆弾座標 (originCol, originRow) と火力 fireRange から4方向十字爆風の到達マス一覧を算出する
- * - ハードウォール：手前で停止（マスを含まない）
- * - ソフトブロック（レンガ）：その1マスを hitBrick=true で含めて停止（貫通しない：初代忠実）
- * - 崩壊中ソフトレンガ（brickBlastBlockUntil > simTimeSec）：歩行は即通行可のまま爆風のみ先端停止（同連鎖誘爆貫通遮断）
- * - ゼロアロケーション：事前確保バッファ outCells へ書き込み、有効件数を返す
- *
- * @param {number} originCol
- * @param {number} originRow
- * @param {number} fireRange 1..5
- * @param {Array<object>} [outCells=_defaultBlastRayCells]
- * @returns {{count: number, cells: Array<object>}}
- */
-const _raycastResult = { count: 0, cells: _defaultBlastRayCells };
-
-export function computeCrossBlastCells(originCol, originRow, fireRange, outCells = _defaultBlastRayCells) {
-  const cols = stageRuntime.cols || 11;
-  const rows = stageRuntime.rows || 25;
-  const range = clamp(Math.floor(safeFinite(fireRange, 1)), 1, 5);
-  const buf = outCells || _defaultBlastRayCells;
-  const simNow = safeFinite(gameState.simTimeSec, 0);
-  const blockUntilArr = stageRuntime.brickBlastBlockUntil;
-  let count = 0;
-
-  // 中心マス
-  if (count < buf.length) {
-    const slot = buf[count++];
-    slot.col = originCol;
-    slot.row = originRow;
-    slot.dirIdx = -1;
-    slot.dist = 0;
-    slot.isEnd = false;
-    slot.hitBrick = false;
-  }
-
-  // 4方向（上・下・左・右）レイキャスト
-  for (let d = 0; d < DIRS_4.length; d++) {
-    const dir = DIRS_4[d];
-    for (let step = 1; step <= range; step++) {
-      const c = originCol + dir.dc * step;
-      const r = originRow + dir.dr * step;
-
-      if (c < 0 || c >= cols || r < 0 || r >= rows) break;
-
-      const idx = gridIndex(c, r, cols);
-      const cell = stageRuntime.grid[idx];
-      if (cell === CELL_TYPE.HARD_WALL) {
-        break;
-      }
-
-      if (count >= buf.length) break;
-      const slot = buf[count++];
-      slot.col = c;
-      slot.row = r;
-      slot.dirIdx = d;
-      slot.dist = step;
-
-      if (cell === CELL_TYPE.SOFT_BRICK) {
-        slot.isEnd = true;
-        slot.hitBrick = true;
-        break; // ソフトブロックは1枚で爆風停止（初代公式仕様）
-      }
-
-      if (blockUntilArr && blockUntilArr[idx] > simNow) {
-        slot.hitBrick = false;
-        slot.isEnd = true;
-        break; // 崩壊中ソフトレンガ（0.24s）は歩行即通行可・同連鎖誘爆の爆風のみ遮蔽
-      }
-
-      slot.hitBrick = false;
-      slot.isEnd = (step === range);
-    }
-  }
-
-  _raycastResult.count = count;
-  _raycastResult.cells = buf;
-  return _raycastResult;
 }

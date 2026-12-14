@@ -1,18 +1,19 @@
 /**
  * boot.js
- * @version v2.0 (Vertical Bomberman Boot Orchestrator, EntryShield, DM-Invite Auto-Join & Solo/Multi Branching - Phase 28)
+ * @version v2.1 (Delegate Lobby Greeting Update to lobby_ui.js setLobbyWelcomeName SSOT - Phase K9)
  * @changes
- *   - 旧アプリB v1.0.0 のスネーク用 boot.js および dom.js 由来の EntryShield / updateLobbyGreeting を統合し、縦型スクロールボンバーマン仕様（?v=1 統一・絵文字0・backdrop-filter 0・XSS防護 escapeHTML・#0b1a16 基調）へ刷新
- *   - EntryShield（#entry-shield・多重DOM/スタイル生成防止・iOSラバーバンド遮断・window.EntryShield 登録）を独立カプセル化し、net_lobby_hooks.js のフォールバックIDと完全統一
- *   - DM招待リンク検知 detectInvitedRoomId() を追加し、AgentSDK.room.getRoomId() の型揺らぎ（room_id / roomId / dataネスト / 数値ID）吸収と 2500ms タイムアウト保護を実装
- *   - runBootSequence() にて GRAVITY ユーザー認証 → player ＆ ロビー挨拶反映 → hookLobbyNetworkEvents() 結線 → DM招待自動合流（先行待機室起動＆失敗時安全復帰）→ AgentSDK 有無に応じたロビー／ソロ起動分岐および公開ルーム初回自動更新を実装
+ *   - Phase K8 で新設した lobby_ui.js (v1.2) の setLobbyWelcomeName() をインポートし、updateLobbyGreeting() の innerHTML 直書きを setLobbyWelcomeName() 呼び出しへ一本化（HTML二重管理・XSSリスク・認証切替時レイアウトシフトを完全ゼロ化）
+ *   - 上記一本化により未使用となった constants.js からの escapeHTML インポートをクリーン整理
+ *   - 上記 updateLobbyGreeting() 委譲およびヘッダー来歴以外の EntryShield・detectInvitedRoomId()・runBootSequence() の全処理は v2.0 のまま 100% 維持
+ *
+ * @history
+ *   - v2.0 (Phase 28): 縦型スクロールボンバーマン用起動オーケストレーター・EntryShield・DM招待リンク検知 detectInvitedRoomId()（2500msタイムアウト）・runBootSequence()（GRAVITY認証→ロビー結線→DM招待自動合流→ソロ/マルチ起動分岐）を実装
  *
  * Tier 4 起動モジュール：GRAVITY認証・DM招待自動合流（Auto-Join）・EntryShield制御・ソロ/マルチ起動オーケストレーター
  */
 
 import {
-  PlatformDetector,
-  escapeHTML
+  PlatformDetector
 } from './constants.js?v=1';
 
 import {
@@ -27,6 +28,7 @@ import {
 } from './net_lobby_hooks.js?v=1';
 import { Danmaku } from './danmaku.js?v=1';
 import { Menu } from './menu.js?v=1';
+import { setLobbyWelcomeName } from './lobby_ui.js?v=1';
 
 /* ============================================================================
  * 1. 定数・内部ガード
@@ -132,24 +134,17 @@ if (typeof window !== 'undefined') {
 }
 
 /* ============================================================================
- * 3. ロビー挨拶安全更新 ＆ DM招待ルームID検知ヘルパー
+ * 3. ロビー挨拶安全更新（lobby_ui.js 委譲）＆ DM招待ルームID検知ヘルパー
  * ========================================================================== */
 
 /**
- * ロビー画面のユーザー挨拶テキストを XSS 安全に更新
+ * ロビー画面の大型2段ウェルカムヘッダー表示名を lobby_ui.js へ一元委譲して安全更新
  * @param {string} userName
  */
 export function updateLobbyGreeting(userName) {
-  if (typeof document === 'undefined') return;
-  const greetingEl = document.getElementById('lobby-greeting');
-  if (!greetingEl) return;
-
   const trimmed = String(userName || '').trim();
-  if (trimmed && trimmed !== 'あなた') {
-    greetingEl.innerHTML = `ようこそ <strong style="color:#fde047;">${escapeHTML(trimmed)}</strong> さん`;
-  } else {
-    greetingEl.textContent = 'ソロ攻略 または 最大4人マルチ対戦を選べます';
-  }
+  const displayName = (trimmed && trimmed !== 'あなた') ? trimmed : 'ゲスト';
+  setLobbyWelcomeName(displayName);
 }
 
 /**

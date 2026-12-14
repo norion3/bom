@@ -1,12 +1,13 @@
 <!--
  * index.html
- * @version v2.1 (Stage B Multi-Player Direct Preview Loader Alignment - Phase 34)
+ * @version v2.2 (Splash Title Removal, "データ読み込み中..." Status & Preconnect/Preload Startup Optimization - Phase K7)
  * @changes
- *   - Stage B（4人マルチプレイ拡張）構成に対応し、モバイルブラウザ上部バーを暗色背景と統一する <meta name="theme-color" content="#0b1a16"> を追加
- *   - main.js（v2.1：boot.js 統合・AgentSDK非搭載時のソロ待機フォールバック起動）との 5分キャッシュバスター完全絶対URL起動および #loader-screen スプラッシュ消去の整合性を確認・維持
- *   - 変更来歴（@history）セクションをヘッダーへ追加
+ *   - 起動中スプラッシュ（#loader-screen ID 維持）からタイトル行（.loader-title / BOMBER VERTICAL）を削除し、スピナー＋「データ読み込み中...」（13.5px / #cbd5e1）のみへ統一
+ *   - 4G初回起動時の待ち時間短縮のため、<head> 内へ preconnect（https://esm.sh）および preload（https://norion3.github.io/bom/robo_model.glb?v=1 as="fetch" crossorigin="anonymous"：iOS WebKit 二重DL防止指定付き）を追加
+ *   - 上記およびヘッダー来歴以外の <base>・theme-color・iOS WebKit完全マスク・白フラッシュ防止背景 #0b1a16・5分キャッシュバスター起動・エラー時再読み込みUIは v2.1 のまま 100% 維持
  *
  * @history
+ *   - v2.1 (Phase 34): Stage B（4人マルチプレイ拡張）構成に対応し <meta name="theme-color" content="#0b1a16"> を追加、main.js（v2.1）との起動・スプラッシュ消去整合を確認
  *   - v2.0 (Phase 20): BASE_URL を https://norion3.github.io/bom/ へ更新、タイトルを BOMBER VERTICAL・白フラッシュ防止背景を #0b1a16 へ統一し、5分キャッシュバスター起動・iOS WebKit完全マスク・エラー時再読み込みUIを実装
  -->
 <!doctype html>
@@ -20,6 +21,8 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="format-detection" content="telephone=no">
   <title>BOMBER VERTICAL</title>
+  <link rel="preconnect" href="https://esm.sh" crossorigin>
+  <link rel="preload" href="https://norion3.github.io/bom/robo_model.glb?v=1" as="fetch" crossorigin="anonymous">
   <style>
     *, *::before, *::after {
       box-sizing: border-box;
@@ -76,19 +79,12 @@
       margin-bottom: 14px;
     }
 
-    .loader-title {
-      margin: 0 0 6px;
-      font-size: 15px;
-      font-weight: 900;
-      letter-spacing: 0.08em;
-      color: #f8fafc;
-    }
-
     .loader-status {
       margin: 0;
-      font-size: 12px;
+      font-size: 13.5px;
       font-weight: 700;
-      color: #94a3b8;
+      color: #cbd5e1;
+      letter-spacing: 0.04em;
     }
 
     #loader-error-box {
@@ -130,8 +126,7 @@
 <body>
   <div id="loader-screen" role="status" aria-live="polite">
     <div id="loader-spinner" class="loader-spinner" aria-hidden="true"></div>
-    <p class="loader-title">BOMBER VERTICAL</p>
-    <p id="loader-status" class="loader-status">読み込み中...</p>
+    <p id="loader-status" class="loader-status">データ読み込み中...</p>
     <div id="loader-error-box">
       <p id="loader-error-msg">アプリの読み込みに失敗しました。通信環境をご確認のうえ再読み込みしてください。</p>
       <div id="loader-reload-btn" role="button" tabindex="0">再読み込み</div>

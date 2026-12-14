@@ -1,11 +1,13 @@
 <!--
  * gravity_loader.html
- * @version v2.1 (Stage B Official AgentSDK v1.0.2 Integration - Phase 35 Final)
+ * @version v2.2 (Splash Title Removal, "データ読み込み中..." Status & Preconnect/Preload Startup Optimization - Phase K6)
  * @changes
- *   - <head> 内へアプリB（くねくねバトル）由来の GRAVITY 公式 AgentSDK v1.0.2 ライブラリ（https://cdn.gravity.place/fe/sdk/index-1.0.2.min.js）を追記し、マルチプレイ本番稼働（ユーザー認証・ルーム通信・DM招待）へ対応
- *   - 変更来歴（@history）セクションをヘッダーへ追加
+ *   - 起動中スプラッシュ（#gravity-loader-splash ID 維持）からタイトル行（.loader-title / BOMBER VERTICAL）を削除し、スピナー＋「データ読み込み中...」（13.5px / #cbd5e1）のみへ統一（初期HTMLおよび再試行時 setLoadingUI() 両方を整合）
+ *   - 4G初回起動時の待ち時間短縮のため、<head> 内へ preconnect（https://esm.sh）および preload（https://norion3.github.io/bom/robo_model.glb?v=1 as="fetch" crossorigin="anonymous"：iOS WebKit 二重DL防止指定付き）を追加
+ *   - 上記およびヘッダー来歴以外の <base>・AgentSDK v1.0.2 読込・iOS WebKit完全マスク・白フラッシュ防止背景 #0b1a16・5分キャッシュバスター＆即時フレッシュ再試行・安全タップ再読み込みUIは v2.1 のまま 100% 維持
  *
  * @history
+ *   - v2.1 (Phase 35): <head> 内へ GRAVITY 公式 AgentSDK v1.0.2 ライブラリ（https://cdn.gravity.place/fe/sdk/index-1.0.2.min.js）を統合
  *   - v2.0 (Phase 21): BASE_URL を https://norion3.github.io/bom/、タイトルを BOMBER VERTICAL、白フラッシュ防止背景を #0b1a16 へ更新し、5分キャッシュバスター＆失敗時即時フレッシュ再試行・iOS WebKit完全マスク・再読み込みUIを実装
  *   - v1.0 (Phase 16): GRAVITY Minimal Loader HTML 基盤（iframe完全不使用・backdrop-filter完全不使用・安全タップ再読み込みUI）を実装
  -->
@@ -19,6 +21,8 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="format-detection" content="telephone=no">
   <title>BOMBER VERTICAL</title>
+  <link rel="preconnect" href="https://esm.sh" crossorigin>
+  <link rel="preload" href="https://norion3.github.io/bom/robo_model.glb?v=1" as="fetch" crossorigin="anonymous">
   <!-- GRAVITY公式AgentSDKライブラリ（同一Windowコンテキストへバインド） -->
   <script src="https://cdn.gravity.place/fe/sdk/index-1.0.2.min.js"></script>
   <style>
@@ -79,19 +83,12 @@
       margin-bottom: 14px;
     }
 
-    .loader-title {
-      margin: 0 0 6px;
-      font-size: 15px;
-      font-weight: 900;
-      letter-spacing: 0.08em;
-      color: #f8fafc;
-    }
-
     .loader-status {
       margin: 0;
-      font-size: 12px;
+      font-size: 13.5px;
       font-weight: 700;
-      color: #94a3b8;
+      color: #cbd5e1;
+      letter-spacing: 0.04em;
     }
 
     #loader-error-box {
@@ -139,8 +136,7 @@
 <body>
   <div id="gravity-loader-splash" role="status" aria-live="polite">
     <div id="loader-spinner" class="loader-spinner" aria-hidden="true"></div>
-    <p class="loader-title">BOMBER VERTICAL</p>
-    <p id="loader-status" class="loader-status">読み込み中...</p>
+    <p id="loader-status" class="loader-status">データ読み込み中...</p>
     <div id="loader-error-box">
       <p id="loader-error-msg">アプリの読み込みに失敗しました。通信環境をご確認のうえ再読み込みしてください。</p>
       <div id="loader-reload-btn" role="button" tabindex="0">再読み込み</div>
@@ -159,7 +155,7 @@
 
     function setLoadingUI() {
       if (spinnerEl) spinnerEl.style.display = 'block';
-      if (statusEl) statusEl.textContent = '読み込み中...';
+      if (statusEl) statusEl.textContent = 'データ読み込み中...';
       if (errorBoxEl) errorBoxEl.style.display = 'none';
     }
 

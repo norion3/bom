@@ -1,12 +1,15 @@
 /**
  * net_handlers.js
- * @version v2.3 (Guest-Side Crumbling Soft-Brick Blast-Block Timestamp Alignment in replayRemoteDetonation - Phase B6)
+ * @version v2.4 (Delegate Bomb Creation, Count, Remote FIFO & Remote Detonation Replay to bomb_blast_core.js SSOT - Phase K5)
  * @changes
- *   - constants.js (v2.7) から崩壊中ソフトレンガの爆風遮蔽時間定数 BRICK_BLAST_BLOCK_SEC をインポート
- *   - ゲスト側 replayRemoteDetonation() でソフトレンガ破壊時に stageRuntime.brickBlastBlockUntil[idx] = simNow + BRICK_BLAST_BLOCK_SEC を記録し、マルチプレイ時のホスト・ゲスト盤面および同連鎖誘爆の爆風遮蔽判定を 100% 完全整合
- *   - 上記1点およびヘッダー来歴以外のマルチ敗者アイテムドロップ・ゲスト敵撃破演出統一・3種十字爆風バリアント連動・350ms予測爆弾ロールバック・補間・209bit盤面復元・チャット弾幕受信ロジックは v2.2 のまま 100% 維持
+ *   - Phase K1 で新設した bomb_blast_core.js (v1.0) から countActiveBombsForSlot / findOldestRemoteBombForSlot / createBombEntityAtCell / executeCrossBlast をインポート
+ *   - onBombReq()・upsertAuthoritativeBomb() の爆弾生成2箇所を createBombEntityAtCell() へ、爆弾所持数カウントを countActiveBombsForSlot() へ、onRemoteReq() の FIFO 最古爆弾検索を findOldestRemoteBombForSlot() へ、ゲスト側 replayRemoteDetonation() の十字爆風＆レンガ破壊再現を executeCrossBlast() へそれぞれ委譲し、二重実装とマジックナンバー（0.83）を完全撤去
+ *   - ゲスト側 replayRemoteDetonation() も executeCrossBlast() 経由となることで、レンガ破壊マス非爆風化・手前槍先補正・崩壊中ソフトレンガ遮蔽のマルチホスト⇔ゲスト完全一致を構造的に保証
+ *   - 委譲により不要となった import（BLAST_DURATION_SEC / BRICK_BLAST_BLOCK_SEC / REVEAL_PROTECT_SEC / gridIndex / acquireBlastMesh / destroySoftBrickVisual / findBombAtCell / computeCrossBlastCells）をクリーン整理
+ *   - 上記 bomb_blast_core.js 委譲およびヘッダー来歴以外の350ms予測爆弾ロールバック・リモート補間・Late Join 209bit盤面復元・マルチ敗者アイテムドロップ・ゲスト敵撃破演出統一・対人自己判定被弾申告・1〜4位決着・4色チャット弾幕・自律ホスト移譲の全ロジックは v2.3 のまま 100% 維持
  *
  * @history
+ *   - v2.3 (Phase B6): ゲスト側 replayRemoteDetonation() でソフトレンガ破壊時に stageRuntime.brickBlastBlockUntil[idx] = simNow + BRICK_BLAST_BLOCK_SEC を記録してホスト・ゲスト盤面を整合
  *   - v2.2 (Phase C8): ホスト側ゲスト被弾申告時の永続強化アイテムドロップ（dropDefeatedPlayerItems）およびゲスト側敵撃破時の startEnemyDeathAnimation() 接続を統合
  *   - v2.1 (Phase U5): ゲスト側 replayRemoteDetonation() の acquireBlastMesh() へ (cellInfo.dirIdx, cellInfo.isEnd) を追加して3種十字爆風バリアントをホスト側と完全整合
  *   - v2.0 (Phase 26): 縦型スクロールボンバーマン専用マルチ受信ハンドラ一元結線・リモートプレイヤー＆敵補間・ホスト権威 BOMB_REQ / REMOTE_REQ 検証＆ゲスト 350ms 予測爆弾ロールバック・起爆リモート再現・残り時間 tl 平滑同期・Late Join 209bit盤面復元・対人自己判定被弾申告・1〜4位決着受信・4色連動チャット弾幕受信を実装
@@ -20,9 +23,6 @@ import {
   ROBOT_COLOR_CSS,
   CELL_TYPE,
   BOMB_FUSE_SEC,
-  BLAST_DURATION_SEC,
-  BRICK_BLAST_BLOCK_SEC,
-  REVEAL_PROTECT_SEC,
   FIRE_MIN,
   FIRE_MAX,
   BOMB_MIN,
@@ -40,8 +40,7 @@ import {
   gridToWorldX,
   gridToWorldZ,
   worldToGridCol,
-  worldToGridRow,
-  gridIndex
+  worldToGridRow
 } from './stages.js?v=1';
 
 import {
@@ -62,8 +61,6 @@ import {
   setPlayerRobotColor,
   acquireBombMesh,
   releaseBombMesh,
-  acquireBlastMesh,
-  destroySoftBrickVisual,
   startEnemyDeathAnimation,
   dropDefeatedPlayerItems,
   spawnEnemyEntity,
@@ -74,11 +71,16 @@ import {
 } from './world.js?v=1';
 
 import {
-  findBombAtCell,
-  computeCrossBlastCells,
   expLerp,
   expLerpAngle
 } from './physics.js?v=1';
+
+import {
+  countActiveBombsForSlot,
+  findOldestRemoteBombForSlot,
+  createBombEntityAtCell,
+  executeCrossBlast
+} from './bomb_blast_core.js?v=1';
 
 import { unpackBoardSnapshot } from './net_protocol.js?v=1';
 import { NetworkManager } from './network.js?v=1';
@@ -323,7 +325,7 @@ export function updateRemoteInterpolation(dt) {
 }
 
 /* ============================================================================
- * 4. 内部同期ヘルパー（爆弾生成・アイテム再構築・プレイヤー名/色解決）
+ * 4. 内部同期ヘルパー（爆弾生成・起爆再現［bomb_blast_core.js 委譲］・アイテム再構築・名前/色解決）
  * ========================================================================== */
 
 /**
@@ -351,15 +353,13 @@ function resolveSlotIdentity(slot) {
 }
 
 /**
- * ホスト確定爆弾データを entities.bombs へ反映（既存ID更新または新規プール生成）
+ * ホスト確定爆弾データを entities.bombs へ反映（既存ID更新または bomb_blast_core.js 共通生成）
  * @param {object} bData decodeTupleToBomb 済みオブジェクト
  * @param {boolean} [playSound=false]
  * @returns {object|null}
  */
 function upsertAuthoritativeBomb(bData, playSound = false) {
   if (!bData) return null;
-  const cols = stageRuntime.cols || 11;
-  const rows = stageRuntime.rows || 19;
 
   for (let i = 0; i < entities.bombs.length; i++) {
     const existing = entities.bombs[i];
@@ -375,47 +375,23 @@ function upsertAuthoritativeBomb(bData, playSound = false) {
     }
   }
 
-  const col = clamp(Math.floor(safeFinite(bData.col, 1)), 1, cols - 2);
-  const row = clamp(Math.floor(safeFinite(bData.row, 1)), 1, rows - 2);
-  const bx = gridToWorldX(col, cols);
-  const bz = gridToWorldZ(row, rows);
-  const mesh = acquireBombMesh(bx, bz);
-  if (!mesh) return null;
-
-  let passMask = 0;
-  for (let s = 0; s < MAX_PLAYERS; s++) {
-    const p = players[s];
-    if (!p || !p.active || !p.alive || p.isDead) continue;
-    if (Math.abs(p.x - bx) < 0.83 && Math.abs(p.z - bz) < 0.83) {
-      passMask |= (1 << s);
-    }
-  }
-
-  const bomb = {
-    id: bData.id,
-    ownerSlot: clamp(bData.ownerSlot, 0, MAX_PLAYERS - 1),
-    col,
-    row,
-    x: bx,
-    z: bz,
-    fireRange: clamp(bData.fireRange, FIRE_MIN, FIRE_MAX),
+  const bomb = createBombEntityAtCell({
+    ownerSlot: bData.ownerSlot,
+    col: bData.col,
+    row: bData.row,
+    fireRange: bData.fireRange,
     isRemote: Boolean(bData.isRemote),
-    fuseTimer: clamp(safeFinite(bData.fuseTimer, BOMB_FUSE_SEC), 0.05, BOMB_FUSE_SEC),
-    chainId: 0,
-    chainDepth: 0,
     remoteDetonated: Boolean(bData.remoteDetonated),
-    passThroughMask: passMask,
-    popTimer: 0.14,
-    sparkTimer: 0.08,
-    placedAtSimSec: gameState.simTimeSec,
-    lastNetSyncMs: nowMs(),
+    fuseTimer: safeFinite(bData.fuseTimer, BOMB_FUSE_SEC),
+    forcedId: bData.id,
     isPredicted: false,
-    alive: true,
-    mesh
-  };
+    ensureOwnerPassThrough: false,
+    skipGridCheck: true,
+    popTimer: 0.14,
+    lastNetSyncMs: nowMs()
+  });
+  if (!bomb) return null;
 
-  entities.bombs.push(bomb);
-  stageRuntime.nextBombId = Math.max(stageRuntime.nextBombId, bomb.id + 1);
   if (playSound) {
     sound.playBombPlace();
   }
@@ -424,7 +400,7 @@ function upsertAuthoritativeBomb(bData, playSound = false) {
 }
 
 /**
- * ゲスト端末側でホストからの DETONATE パケットを十字爆風＆レンガ破壊として再現
+ * ゲスト端末側でホストからの DETONATE パケットを bomb_blast_core.js の executeCrossBlast() で再現
  * @param {object} det unpackDetonateTuple 済みオブジェクト
  */
 function replayRemoteDetonation(det) {
@@ -445,66 +421,21 @@ function replayRemoteDetonation(det) {
     }
   }
 
-  const cols = stageRuntime.cols || 11;
-  const rows = stageRuntime.rows || 19;
-  const bx = gridToWorldX(det.col, cols);
-  const bz = gridToWorldZ(det.row, rows);
-  const blastSeq = stageRuntime.nextBlastSeq++;
-  const simNow = gameState.simTimeSec;
-
-  sound.playExplode(det.chainDepth || 0, `det_${det.bombId}`);
-  gameState.shakeTimer = Math.max(gameState.shakeTimer, det.chainDepth > 0 ? 0.18 : 0.13);
-  spawnParticles(bx, 0.45, bz, 0xfbbf24, 12, 5.4);
-  spawnParticles(bx, 0.45, bz, 0xf97316, 8, 4.8);
-
-  const ray = computeCrossBlastCells(det.col, det.row, det.fireRange);
-  for (let i = 0; i < ray.count; i++) {
-    const cellInfo = ray.cells[i];
-    const c = cellInfo.col;
-    const r = cellInfo.row;
-    const wx = gridToWorldX(c, cols);
-    const wz = gridToWorldZ(r, rows);
-
-    const blastMesh = acquireBlastMesh(wx, wz, cellInfo.dirIdx, cellInfo.isEnd);
-    entities.blasts.push({
-      col: c,
-      row: r,
-      x: wx,
-      z: wz,
-      dirIdx: cellInfo.dirIdx,
-      dist: cellInfo.dist,
-      isEnd: cellInfo.isEnd,
-      life: BLAST_DURATION_SEC,
-      maxLife: BLAST_DURATION_SEC,
-      blastSeq,
-      chainId: det.chainId || 0,
-      ownerSlot: det.ownerSlot,
-      alive: true,
-      mesh: blastMesh
-    });
-
-    if (cellInfo.hitBrick) {
-      const idx = gridIndex(c, r, cols);
-      if (stageRuntime.grid[idx] === CELL_TYPE.SOFT_BRICK) {
-        stageRuntime.grid[idx] = CELL_TYPE.EMPTY;
-        if (stageRuntime.brickBlastBlockUntil) {
-          stageRuntime.brickBlastBlockUntil[idx] = simNow + BRICK_BLAST_BLOCK_SEC;
-        }
-        stageRuntime.softBrickCount = Math.max(0, stageRuntime.softBrickCount - 1);
-        destroySoftBrickVisual(c, r);
-        sound.playBrickBreak(`rbrick_${c}_${r}`);
-
-        for (let k = 0; k < entities.items.length; k++) {
-          const it = entities.items[k];
-          if (it && !it.revealed && !it.collected && !it.destroyed && it.col === c && it.row === r) {
-            it.revealed = true;
-            it.revealProtectUntil = simNow + REVEAL_PROTECT_SEC;
-            revealItemVisual(it);
-          }
-        }
-      }
-    }
-  }
+  executeCrossBlast({
+    originCol: det.col,
+    originRow: det.row,
+    fireRange: det.fireRange,
+    ownerSlot: det.ownerSlot,
+    chainId: det.chainId || 0,
+    chainDepth: det.chainDepth || 0,
+    soundKey: `det_${det.bombId}`,
+    brickSoundPrefix: 'rbrick',
+    sparkAmberCount: 12,
+    sparkOrangeCount: 8,
+    shakeBase: 0.13,
+    shakeChain: 0.18,
+    isMulti: true
+  });
 
   gameState.hudDirty = true;
 }
@@ -708,7 +639,7 @@ export function setupNetworkHandlers(ctx = {}) {
       }
     },
 
-    /** ホスト権威の爆弾設置要求検証（BOMB_REQ） */
+    /** ホスト権威の爆弾設置要求検証（BOMB_REQ：bomb_blast_core.js 共通コア委譲） */
     onBombReq(req) {
       if (!NetworkManager.isHost || gameState.phase !== 'playing' || !req) return;
 
@@ -724,62 +655,28 @@ export function setupNetworkHandlers(ctx = {}) {
         return;
       }
 
-      const cols = stageRuntime.cols || 11;
-      const rows = stageRuntime.rows || 19;
-      const col = clamp(Math.floor(safeFinite(req.col, 1)), 1, cols - 2);
-      const row = clamp(Math.floor(safeFinite(req.row, 1)), 1, rows - 2);
-
-      // 爆弾所持数・空きマス・重複セルチェック
-      let activeCount = 0;
-      for (let i = 0; i < entities.bombs.length; i++) {
-        const b = entities.bombs[i];
-        if (b && b.alive && b.ownerSlot === slot) activeCount++;
-      }
-      const cell = stageRuntime.grid[gridIndex(col, row, cols)];
-      if (activeCount >= actor.maxBombs || cell !== CELL_TYPE.EMPTY || findBombAtCell(col, row)) {
+      if (countActiveBombsForSlot(slot) >= actor.maxBombs) {
         NetworkManager.sendBombAck(req.reqId, false, null);
         return;
       }
 
-      const bx = gridToWorldX(col, cols);
-      const bz = gridToWorldZ(row, rows);
-      const mesh = acquireBombMesh(bx, bz);
-      if (!mesh) {
-        NetworkManager.sendBombAck(req.reqId, false, null);
-        return;
-      }
-
-      let passMask = 1 << slot;
-      for (let s = 0; s < MAX_PLAYERS; s++) {
-        const p = players[s];
-        if (!p || !p.active || !p.alive || p.isDead) continue;
-        if (Math.abs(p.x - bx) < 0.83 && Math.abs(p.z - bz) < 0.83) {
-          passMask |= (1 << s);
-        }
-      }
-
-      const bomb = {
-        id: stageRuntime.nextBombId++,
+      const bomb = createBombEntityAtCell({
         ownerSlot: slot,
-        col,
-        row,
-        x: bx,
-        z: bz,
-        fireRange: clamp(actor.fireRange, FIRE_MIN, FIRE_MAX),
+        col: req.col,
+        row: req.row,
+        fireRange: actor.fireRange,
         isRemote: Boolean(actor.hasRemote),
         fuseTimer: BOMB_FUSE_SEC,
-        chainId: 0,
-        chainDepth: 0,
-        remoteDetonated: false,
-        passThroughMask: passMask,
-        popTimer: 0.16,
-        sparkTimer: 0.08,
-        placedAtSimSec: gameState.simTimeSec,
-        alive: true,
-        mesh
-      };
+        isPredicted: false,
+        ensureOwnerPassThrough: true,
+        skipGridCheck: false,
+        popTimer: 0.16
+      });
+      if (!bomb) {
+        NetworkManager.sendBombAck(req.reqId, false, null);
+        return;
+      }
 
-      entities.bombs.push(bomb);
       sound.playBombPlace();
       NetworkManager.sendBombAck(req.reqId, true, bomb);
     },
@@ -828,7 +725,7 @@ export function setupNetworkHandlers(ctx = {}) {
       }
     },
 
-    /** ホスト権威のリモコン FIFO 起爆要求（REMOTE_REQ） */
+    /** ホスト権威のリモコン FIFO 起爆要求（REMOTE_REQ：bomb_blast_core.js 共通コア委譲） */
     onRemoteReq(slot) {
       if (!NetworkManager.isHost || gameState.phase !== 'playing') return;
 
@@ -840,16 +737,7 @@ export function setupNetworkHandlers(ctx = {}) {
       const actor = players[slot];
       if (!actor || !actor.active || !actor.alive || actor.isDead || !actor.hasRemote) return;
 
-      let oldest = null;
-      let minId = Infinity;
-      for (let i = 0; i < entities.bombs.length; i++) {
-        const b = entities.bombs[i];
-        if (!b || !b.alive || b.ownerSlot !== slot || b.remoteDetonated) continue;
-        if (b.id < minId) {
-          minId = b.id;
-          oldest = b;
-        }
-      }
+      const oldest = findOldestRemoteBombForSlot(slot);
       if (oldest) {
         oldest.remoteDetonated = true;
         oldest.fuseTimer = 0;

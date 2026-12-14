@@ -1,11 +1,14 @@
 /**
  * lobby_ui.js
- * @version v1.1 (Waiting Room Color Label Fallback Alignment to New Palette 'YELLOW' - Phase V10)
+ * @version v1.2 (Remove 2-Line Lobby Title, Large 2-Row Welcome Header with 0px CLS & Unified setLobbyWelcomeName API - Phase K8)
  * @changes
- *   - updateWaitingMembersUI() 内の待機室スロット表示用カラー名フォールバックを、高視認性新4色パレット（constants.js v2.1: YELLOW / CYAN / PINK / LIME）の先頭に合わせて 'WHITE' → 'YELLOW' へ整合
- *   - ヘッダーへ @history 来歴セクションを追加（上記以外のロビー＆待機室スタイル注入・DOMマウント・表示切替・4スロット差分更新ロジックは v1.0 のまま 100% 維持）
+ *   - ロビーカード最上部のタイトル2行（.lobby-badge「CLASSIC VERTICAL」および .lobby-title「BOMBER VERTICAL」）を DOM・CSS から完全削除
+ *   - #lobby-greeting 内部を2段構成の大型ウェルカムヘッダー（上段「ようこそ」15px 太字 ＋ 下段 CLS 0.0px 固定高の #lobby-welcome-name 24px 極太ゴールド＋「さん」16px・長名＆絵文字安全省略対応）へ刷新
+ *   - boot.js との HTML 二重管理および XSS リスクを根絶する一元更新 API export function setLobbyWelcomeName(name)（textContent 差分更新のみ・空文字時「ゲスト」フォールバック）および lobbyRefs.lobbyWelcomeName 参照キャッシュを追加
+ *   - 上記ロビーウェルカム刷新およびヘッダー来歴以外の EntryShield・ロビー操作ボタン＆公開ルーム一覧・マッチング待機室4スロット表示・updateWaitingMembersUI()・iOS ラバーバンド遮断は v1.1 のまま 100% 維持
  *
  * @history
+ *   - v1.1 (Phase V10): updateWaitingMembersUI() の待機室スロット表示用カラー名フォールバックを新4色パレット先頭に合わせて 'WHITE' → 'YELLOW' へ整合
  *   - v1.0 (Refactor Phase R2): style.js / dom_ui.js に混在していた EntryShield・ロビー・待機室UI（#bomber-lobby-styles・小画面@media順序是正・DOMマークアップ・mountLobbyUI・表示切替＆4スロット差分更新API）を独立モジュールへ抽出
  *
  * Tier 4 UIモジュール：マルチプレイ対応ロビー・マッチング待機室・EntryShieldスタイル一元管理
@@ -133,34 +136,58 @@ const LOBBY_CSS = `
   touch-action: none;
 }
 
-.lobby-badge {
-  align-self: center;
-  display: inline-block;
-  padding: 3px 12px;
-  border-radius: 9999px;
-  background-color: rgba(251, 191, 36, 0.16);
-  border: 1px solid rgba(251, 191, 36, 0.42);
-  color: #fcd34d;
-  font-size: 10.5px;
-  font-weight: 900;
-  letter-spacing: 0.12em;
-}
-
-.lobby-title {
-  margin: 0;
-  font-size: 21px;
-  font-weight: 900;
-  letter-spacing: 0.05em;
-  color: #ffffff;
-  line-height: 1.15;
-}
-
+/* 大型2段ウェルカムヘッダー（認証切替時の CLS 0.0px 固定高・長名安全省略） */
 #lobby-greeting {
-  font-size: 11.5px;
-  font-weight: 700;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 2px 4px 4px;
+  min-width: 0;
+  width: 100%;
+}
+
+.lobby-welcome-lead {
+  font-size: 15px;
+  font-weight: 800;
   color: #cbd5e1;
-  line-height: 1.4;
-  min-height: 16px;
+  letter-spacing: 0.10em;
+  line-height: 1.25;
+}
+
+.lobby-welcome-user-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  max-width: 100%;
+  min-height: 32px;
+  line-height: 1.25;
+  overflow: hidden;
+}
+
+.lobby-welcome-name {
+  font-size: 24px;
+  font-weight: 900;
+  color: #fde047;
+  letter-spacing: 0.02em;
+  line-height: 1.2;
+  text-shadow: 0 2px 10px rgba(250, 204, 21, 0.28);
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lobby-welcome-honorific {
+  font-size: 16px;
+  font-weight: 800;
+  color: #e2e8f0;
+  line-height: 1.2;
+  flex-shrink: 0;
 }
 
 .btn-lobby-hero {
@@ -558,8 +585,20 @@ const LOBBY_CSS = `
     padding: 14px 14px 13px;
   }
 
-  .lobby-title {
-    font-size: 19px;
+  .lobby-welcome-lead {
+    font-size: 14px;
+  }
+
+  .lobby-welcome-user-row {
+    min-height: 29px;
+  }
+
+  .lobby-welcome-name {
+    font-size: 22px;
+  }
+
+  .lobby-welcome-honorific {
+    font-size: 15px;
   }
 
   .room-list-container {
@@ -571,6 +610,10 @@ const LOBBY_CSS = `
   .lobby-card,
   .waiting-card {
     padding: 12px 13px 11px;
+  }
+
+  .lobby-welcome-name {
+    font-size: 21px;
   }
 
   .room-list-container {
@@ -591,6 +634,7 @@ const LOBBY_CSS = `
 export const lobbyRefs = {
   lobbyOverlay: null,
   lobbyGreeting: null,
+  lobbyWelcomeName: null,
   btnLobbySolo: null,
   btnLobbyPublic: null,
   btnLobbyPrivate: null,
@@ -635,12 +679,16 @@ export function injectLobbyStyles() {
  */
 function buildLobbyAndWaitingMarkup() {
   return (
-    // マルチプレイ対応ロビー画面（#lobby-overlay）
+    // マルチプレイ対応ロビー画面（#lobby-overlay：タイトル2行撤去・大型2段ウェルカムヘッダー）
     '<div id="lobby-overlay" class="is-hidden" role="dialog" aria-modal="true" aria-label="モード選択ロビー">' +
       '<div class="lobby-card">' +
-        '<span class="lobby-badge">CLASSIC VERTICAL</span>' +
-        '<h1 class="lobby-title">BOMBER VERTICAL</h1>' +
-        '<div id="lobby-greeting">ソロ攻略 または 最大4人マルチ対戦を選べます</div>' +
+        '<div id="lobby-greeting">' +
+          '<span class="lobby-welcome-lead">ようこそ</span>' +
+          '<div class="lobby-welcome-user-row">' +
+            '<span id="lobby-welcome-name" class="lobby-welcome-name">ゲスト</span>' +
+            '<span class="lobby-welcome-honorific">さん</span>' +
+          '</div>' +
+        '</div>' +
         `<div id="btn-lobby-solo" class="btn-lobby-hero" role="button" tabindex="0">${SVG_PLAY_TRIANGLE}<span>1人で遊ぶ（全50面ソロ）</span></div>` +
         '<div class="lobby-btn-row">' +
           '<div id="btn-lobby-public" class="btn-lobby-sub btn-public" role="button" tabindex="0">公開ルーム作成</div>' +
@@ -708,6 +756,7 @@ export function mountLobbyUI(appRoot = null) {
   // DOM 参照を一括キャッシュ
   lobbyRefs.lobbyOverlay = root.querySelector('#lobby-overlay');
   lobbyRefs.lobbyGreeting = root.querySelector('#lobby-greeting');
+  lobbyRefs.lobbyWelcomeName = root.querySelector('#lobby-welcome-name');
   lobbyRefs.btnLobbySolo = root.querySelector('#btn-lobby-solo');
   lobbyRefs.btnLobbyPublic = root.querySelector('#btn-lobby-public');
   lobbyRefs.btnLobbyPrivate = root.querySelector('#btn-lobby-private');
@@ -744,8 +793,26 @@ export function mountLobbyUI(appRoot = null) {
 }
 
 /* ============================================================================
- * 4. ロビー ＆ マッチング待機室 表示切替・4スロット差分更新 API
+ * 4. ロビー ＆ マッチング待機室 表示切替・ウェルカム名一元更新・4スロット差分更新 API
  * ========================================================================== */
+
+/**
+ * ロビー画面の大型2段ウェルカムヘッダーに表示するユーザー名を一元更新する
+ * - textContent 差分更新のみのため XSS 物理不能・HTML 再構築ゼロ・認証切替時 CLS 0.0px
+ * @param {string|null|undefined} name
+ */
+export function setLobbyWelcomeName(name) {
+  const nameEl =
+    lobbyRefs.lobbyWelcomeName ||
+    (typeof document !== 'undefined' ? document.getElementById('lobby-welcome-name') : null);
+  if (!nameEl) return;
+
+  const trimmed = typeof name === 'string' ? name.trim() : '';
+  const displayName = trimmed || 'ゲスト';
+  if (nameEl.textContent !== displayName) {
+    nameEl.textContent = displayName;
+  }
+}
 
 /**
  * マルチプレイ対応ロビー画面を表示（待機室・リザルトモーダルは自動閉塞）
