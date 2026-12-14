@@ -1,12 +1,13 @@
 /**
  * world_state.js
- * @version v2.2 (Crumbling Brick Blast-Block Array & Loop 1 Stage 1-2 Sub-Item Guard - Phase B3)
+ * @version v2.3 (Pending Door/Item Trap Enemy Spawn Queue & Idempotent Purge - Phase T2)
  * @changes
- *   - 崩壊中ソフトレンガ（0.24s）の誘爆爆風貫通を物理遮蔽するための事前確保固定配列 stageRuntime.brickBlastBlockUntil = new Float32Array(MAX_GRID_CELLS) を追加し、purgeWorldState() および prepareStageState() で .fill(0) によるゼロGC冪等クリアを統合
- *   - 1周目1・2面でのミス再挑戦による2個目補助アイテムの過剰増殖を防止するため、prepareStageState() で自機現在能力（1面: player.maxBombs <= BOMB_MIN / 2面: player.fireRange <= FIRE_MIN）から allowEarlySubItem を判定し generateStageLayout() へ引き渡すよう更新
- *   - 上記2点およびヘッダー来歴以外の全状態・スコア送信ガード・シークレットSSOT＆無限稼ぎ封鎖・配列インプレース管理・連鎖倍率・デバッグ適用・フローティング予約キューは v2.1 のまま 100% 維持
+ *   - 扉／アイテム誤爆時の爆風クリア待機および順次ポップアップ出現を管理する単一状態キュー stageRuntime.pendingTrapSpawns = []（インプレース更新・再代入禁止）を追加
+ *   - purgeWorldState() へ stageRuntime.pendingTrapSpawns.length = 0 のインプレース冪等クリアを統合し、ステージ遷移・リトライ・ミス再挑戦時の残留キューを完全防止
+ *   - 上記 pendingTrapSpawns 追加およびヘッダー来歴以外の全状態・スコア送信ガード・シークレットSSOT＆無限稼ぎ封鎖・崩壊中レンガ爆風遮蔽配列・1周目1-2面補助アイテム判定・配列インプレース管理・連鎖倍率・デバッグ適用・フローティング予約キューは v2.2 のまま 100% 維持
  *
  * @history
+ *   - v2.2 (Phase B3): 崩壊中ソフトレンガの爆風遮蔽用固定配列 stageRuntime.brickBlastBlockUntil（Float32Array）追加＆冪等クリア、および prepareStageState() における1周目1・2面補助アイテム許可判定（allowEarlySubItem）の generateStageLayout() 連携を実装
  *   - v2.1 (Phase F3): 同一ラン内でのシークレット無限稼ぎを封鎖する gameState.claimedSecretKeys / markCurrentStageSecretClaimed() および単一状態ストア stageRuntime.secret を追加
  *   - v2.0 (Phase 3): 縦型スクロールボンバーマン単一状態ストア（4スロットプレイヤー・全50面＆ボーナス面ランタイム・事前確保 Uint8Array 盤面・初代永続3種/一時5種・連鎖倍率x1〜x8・ソロ＆非デバッグ限定GRAVITY公式スコア確定瞬間1回送信・3パスDOMフローティング予約キュー・デバッグ装備適用）を実装
  *
@@ -251,6 +252,9 @@ export const stageRuntime = {
     blastCooldown: 0,
     revealProtectUntil: 0
   },
+
+  /** 扉／アイテム誤爆時の爆風クリア待機＆順次出現トラップキュー（インプレース更新・絶対に再代入しない） */
+  pendingTrapSpawns: [],
 
   /** 初代オマージュ・シークレットボーナス単一状態ストア（ソロ通常面限定・循環参照ゼロ SSOT） */
   secret: {
@@ -669,7 +673,7 @@ export function applyDebugLoadout(cfg = {}) {
  * ========================================================================== */
 
 /**
- * 全エンティティ配列・連鎖マップ・シークレット一時状態・タイマー・キューを一元パージ（参照乖離ゼロ）
+ * 全エンティティ配列・連鎖マップ・トラップ待機キュー・シークレット一時状態・タイマー・キューを一元パージ（参照乖離ゼロ）
  * ※3Dシーンからのメッシュ除去は呼び出し元（world.js の clearStageWorld）と連携して行う
  * ※gameState.claimedSecretKeys は同一ラン内の無限稼ぎ封鎖のためここではクリアしない（initNewRunState のみでクリア）
  */
@@ -684,6 +688,7 @@ export function purgeWorldState() {
   stageRuntime.bonusSpawnTimer = 0;
   stageRuntime.chainKillCounts.clear();
   stageRuntime.brickBlastBlockUntil.fill(0);
+  stageRuntime.pendingTrapSpawns.length = 0;
   resetStageSecretState();
 
   clearAllSessionTimers();

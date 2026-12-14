@@ -1,12 +1,14 @@
 /**
  * constants.js
- * @version v2.7 (Chain Delay 0.09s & Crumbling Brick Blast-Block Duration 0.24s - Phase B1)
+ * @version v2.8 (Door/Item Trap 4-Enemy Balance, 8-Enemy Score Cap, 0.22s Sequential Spawn & 0.38s Pop-Up Grace Constants - Phase T1)
  * @changes
- *   - 縦横連続爆弾のドミノ誘爆リズムを視覚・音響ともに自然分離するため、BOMB_CHAIN_DELAY_SEC を 0.05 → 0.09 へ更新
- *   - 崩壊中ソフトレンガ（0.24s）の誘爆爆風貫通（2枚抜き＆レンガ陰即死事故）を物理遮蔽するための定数 BRICK_BLAST_BLOCK_SEC = 0.24 を追加
- *   - 上記2定数およびヘッダー来歴以外の全定数・GRAVITYスコアテーブル・formatScore()・グリッド寸法・望遠箱庭カメラ定数・ロボットスケール・4色パレット・プール上限・環境判定・安全ユーティリティは v2.6 のまま 100% 維持
+ *   - 縦長盤面での扉／アイテム誤爆ペナルティを適正化するため、DOOR_BLAST_SPAWN_COUNT を 8 → 4 へ更新
+ *   - 上記4体化に合わせて1ステージ内の扉誤爆敵スコア上限 DOOR_BONUS_ENEMY_SCORE_CAP を 10 → 8（誤爆2回×4体分）へ整合
+ *   - 爆風クリア後の順次出現間隔 TRAP_SPAWN_INTERVAL_SEC = 0.22 および出現ポップアップ猶予（移動なし・接触なし・爆風無敵）TRAP_ENEMY_SPAWN_GRACE_SEC = 0.38 を追加
+ *   - 上記4定数およびヘッダー来歴以外の全定数・誘爆ディレイ 0.09s・崩壊中レンガ遮蔽 0.24s・GRAVITYスコアテーブル・formatScore()・グリッド寸法・望遠箱庭カメラ定数・ロボットスケール・4色パレット・プール上限・環境判定・安全ユーティリティは v2.7 のまま 100% 維持
  *
  * @history
+ *   - v2.7 (Phase B1): BOMB_CHAIN_DELAY_SEC を 0.05 → 0.09 へ更新し、崩壊中ソフトレンガの誘爆貫通遮蔽時間定数 BRICK_BLAST_BLOCK_SEC = 0.24 を追加
  *   - v2.6 (Phase N1): GRAVITYランキング向け新スコアバランス定数（敵8種 100〜1000・連鎖倍率 [1,2,3,4]・アイテム 300・クリア/タイム/ノーダメ/50面・シークレット 500〜3000）へ更新し、formatScore() を 9,999,999 まで K なしフル生数字表示へ変更
  *   - v2.5 (Phase S1): 3Dカメラ定数を望遠箱庭カメラ最適化仕様（CAMERA_FOV: 39 → 24、CAMERA_ELEVATION_DEG: 57 → 64）へ更新し、縦長画面上端の台形すぼみと1マス縮小を解消
  *   - v2.4 (Phase P1): ゲームバランス（当たり判定 PLAYER_RADIUS=0.34・速度・角補正・カメラ距離）を一切変更せずロボットの視認性を最大安全サイズまで引き上げるため、ROBOT_MODEL_SCALE を 0.245 → 0.280（身長 1.25u・壁 0.68u の 1.84倍・投影面積 +30.6%・壁際走行めり込みなし）へ更新
@@ -185,10 +187,12 @@ export const BRICK_BLAST_BLOCK_SEC = 0.24;
 /** 掘り出し直後のアイテム・扉が同連鎖0.05s誘爆で誤爆されないための保護時間（秒） */
 export const REVEAL_PROTECT_SEC = 0.55;
 
-/** 扉誤爆時の敵出現クールダウン（秒）＆ 遅延稼ぎ封鎖用の1ステージ得点上限体数 */
+/** 扉誤爆時の敵出現クールダウン（秒）・縦長盤面最適出現数（4体）・遅延稼ぎ封鎖上限（誤爆2回×4体=8体）・順次出現＆ポップアップ猶予 */
 export const DOOR_BLAST_COOLDOWN_SEC = 3.0;
-export const DOOR_BLAST_SPAWN_COUNT = 8;
-export const DOOR_BONUS_ENEMY_SCORE_CAP = 10;
+export const DOOR_BLAST_SPAWN_COUNT = 4;
+export const DOOR_BONUS_ENEMY_SCORE_CAP = 8;
+export const TRAP_SPAWN_INTERVAL_SEC = 0.22;
+export const TRAP_ENEMY_SPAWN_GRACE_SEC = 0.38;
 
 /** 火力・爆弾所持数の上限下限（初代公式準拠） */
 export const FIRE_MIN = 1;
