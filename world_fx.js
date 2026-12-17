@@ -1,14 +1,12 @@
 /**
  * world_fx.js
- * @version v1.4 (Classic FC 3-Stage Red-Hot Soft Brick Crumble Animation & Red/Amber Ember Particles - Phase C14)
+ * @version v1.5 (Fix Remote Target Ring to Track Oldest Un-Detonated Bomb by Minimum b.id After swapRemoveAt - Bugfix)
  * @changes
- *   - materials.js (v2.9) から崩壊段階2用のカットアウト共有マテリアル getSoftBrickShatterMaterial をインポート
- *   - ソフトレンガ崩壊演出の総尺 BRICK_CRUMBLE_DURATION_SEC を 0.24 → 0.32 へ調整し、段階境界定数（BRICK_REDHOT_STAGE_SEC = 0.12 / BRICK_SHATTER_STAGE_SEC = 0.24・物理遮蔽 0.24s は完全維持）を追加
- *   - destroySoftBrickVisual() の飛散パーティクルを灰色10粒から赤熱レッド（0xef4444）4粒＋橙黄（0xfbbf24）4粒（計8粒）へ刷新し、段階2マテリアル切替用の bodyMesh 参照を crumblingBricks へ保持（clearStageFx() 解放時の参照クリアも徹底）
- *   - updateStageVisuals() の 2.5) ソフトブロック崩壊アニメを初代FC実機動画忠実の3段階赤熱崩壊へ刷新（0.00〜0.12s: 赤熱3段レンガ微膨張 1.00→1.04 ＆ 小振動 ±0.025u → 0.12〜0.24s: 透過ドット抜き破片 getSoftBrickShatterMaterial へ切替＆パラパラ散開 sXZ 1.00→1.08 / sY 1.00→0.72 → 0.24〜0.32s: 火の粉霧散 sXZ 1.08→0.55 / sY 0.72→0.15）
- *   - 上記ソフトレンガ赤熱崩壊刷新およびヘッダー来歴以外のコンテキスト注入・案Cドア 0.18s スライド収納＆黄金 ▼ ガイド・敵撃破3拍子（0.66s）・マルチサドンデス・シークレット3D管理・マルチ敗者ドロップ・アイテムボビング・リモコンリング・オーラ更新は v1.3 のまま 100% 維持
+ *   - updateStageVisuals() セクション 3) のリモコンターゲットリング（青い円）探索ロジックを、swapRemoveAt() による配列順序入れ替えの影響を受ける先頭要素一致（break）から、bomb_blast_core.js の findOldestRemoteBombForSlot() と同一の最小 b.id 探索（!b.remoteDetonated && !b.isPredicted ガード付き・循環参照ゼロ・ゼロアロケーション）へ修正し、2発目以降も「次に起爆される爆弾」と100%一致させた
+ *   - 上記リモコンターゲットリング対象探索修正およびヘッダー来歴以外のコンテキスト注入・案Cドア 0.18s スライド収納＆黄金 ▼ ガイド・初代FC忠実ソフトレンガ3段階赤熱崩壊（0.32s）・敵撃破3拍子（0.66s）・マルチサドンデス・シークレット3D管理・マルチ敗者ドロップ・アイテムボビング・オーラ更新は v1.4 のまま 100% 維持
  *
  * @history
+ *   - v1.4 (Phase C14): 初代FC実機動画忠実のソフトブロック3段階赤熱崩壊（0.00〜0.12s 赤熱レンガ → 0.12〜0.24s 透過ドット破片 getSoftBrickShatterMaterial 切替 → 0.24〜0.32s 火の粉霧散）および赤熱＆橙黄パーティクル（計8粒）へ刷新
  *   - v1.3 (Phase Q4): 敵撃破演出を膨張ゼロ・総尺 0.66s の3拍子（0.32s body単体白点滅＆1.65x目見開き → 0.22s 爆風晴れギョッ顔見せ → 0.12s 縮小消滅＆14粒放射）へ刷新
  *   - v1.2 (Phase N4): 敵撃破演出を正面 1.45倍目見開き静止（0.36s）→ スッと縮小消滅（0.14s）の自然2拍子（計 0.50s）へ刷新
  *   - v1.1 (Phase S7): updateStageVisuals() の出口の扉更新を案C（0.18s 奥側スライド収納→完全非表示／再封印時スライド復帰・黒縁取り黄金 ▼ ガイド y=0.68..0.80 ボビング・控えめな黄金光の粒）へ刷新
@@ -822,17 +820,19 @@ export function updateStageVisuals(dt, simTimeSec) {
     }
   }
 
-  // 3) リモコン所持時の「次にBボタンで起爆される爆弾」シアン・ターゲットリング追従（スロット不変ローカル自機基準）
+  // 3) リモコン所持時の「次にBボタンで起爆される爆弾」シアン・ターゲットリング追従（最小 b.id FIFO 一致・スロット不変ローカル自機基準）
   const targetRing = world3D.remoteTargetRing;
   if (targetRing) {
     const lp = resolveLocalPlayer();
     let nextRemoteBomb = null;
     if (gameState.phase === 'playing' && lp && lp.alive && !lp.isDead && lp.hasRemote) {
+      let minId = Infinity;
       for (let i = 0; i < entities.bombs.length; i++) {
         const b = entities.bombs[i];
-        if (b && b.alive && b.ownerSlot === lp.slot) {
+        if (!b || !b.alive || b.ownerSlot !== lp.slot || b.remoteDetonated || b.isPredicted) continue;
+        if (b.id < minId) {
+          minId = b.id;
           nextRemoteBomb = b;
-          break;
         }
       }
     }
