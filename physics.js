@@ -1,13 +1,13 @@
 /**
  * physics.js
- * @version v2.4 (2-Stage Wide Corner Magnet Assist 0.50u/0.58u with 2-Cell Blast Guard & Zero-Slowdown Remainder Forward Step - Phase J1)
+ * @version v2.5 (Stage 3 Protrusion Slide for Block-Corner Catch 0.16u-0.42u Dead Zone - Phase L2)
  * @changes
- *   - tryCornerSlideAssist() を2段階コーナー吸い込みへ強化（第1段：同セル内全域 0.50u カバーで旧 0.42〜0.50u デッドゾーンを撤廃 ／ 第2段：隣セル曲がり角マグネット 0.58u により柱中央へ幅 0.84u の完全中立安全帯を確保しつつ角手前の引っかかりを 0% 化）
- *   - 第2段マグネット発動時の爆風吸い込み自爆を物理防止するゼロアロケーションの2セル爆風安全ガード hasActiveBlastAtCell()（スライド先セル＆曲がり先セルの両方を検査）を追加
- *   - moveGridActor() で角スライド完了後の余剰移動距離（remainDist - slidDist）を同一サブステップ内で進行軸へ安全再適用し、最高速度上限（stepDist）を厳守したまま角通過時の減速ロスを 0.0% 化
- *   - 上記2段角補正・2セル爆風安全ガード・余剰距離再適用およびヘッダー来歴以外の 60Hz 固定タイムステップ・仮想時計進行・補間ユーティリティ・爆弾脱出マスク（0.83u）・Wall-Aware Smart Axis Resolver・PCキーボード副軸互換・AABB/円判定は v2.3 のまま 100% 維持
+ *   - tryCornerSlideAssist() へ第3段「はみ出しスライド」を追加（進行先が塞がれ第1段・第2段が不成立でも、円形ボディがブロック側面からはみ出している場合は、はみ出しの大きい側の通路中心へ自動スライド。はみ出し判定は TILE_SIZE*0.5 - radius（PLAYER_RADIUS=0.34 で 0.16u）超えとし、従来の 0.16u〜0.42u デッドゾーン（体が半分出ているのに角へ引っかかる範囲）を解消）
+ *   - 第3段にもスライド先＆曲がり先の2セル爆風安全ガードを適用し、爆風セルへの吸い込み自爆は従来どおり 0% を維持。はみ出しのないブロック正面中央（ズレ 0.16u 以下）は中立のまま吸い込まれない
+ *   - 上記第3段追加およびヘッダー来歴以外の 60Hz 固定タイムステップ・仮想時計進行・第1段 0.50u／第2段 0.58u 角補正・余剰距離再適用・爆弾脱出マスク（0.83u）・Wall-Aware Smart Axis Resolver・PCキーボード副軸互換・AABB/円判定は v2.4 のまま 100% 維持
  *
  * @history
+ *   - v2.4 (Phase J1): 2-Stage Wide Corner Magnet Assist 0.50u/0.58u with 2-Cell Blast Guard & Zero-Slowdown Remainder Forward Step
  *   - v2.3 (Phase K2): bomb_blast_core.js (v1.0) への十字爆風レイキャスト移設に伴い computeCrossBlastCells() および不要となった DIRS_4 import をクリーン削除
  *   - v2.2 (Phase B4): computeCrossBlastCells() へ崩壊中ソフトレンガ（0.24s）の誘爆爆風遮蔽判定を追加
  *   - v2.1 (Phase G5): moveGridActor() をボンバーマン専用「Wall-Aware Smart Axis Resolver」へ刷新し、斜め入力時の単一軸 100% フルスピード移動・先行斜め曲がり・常時稼働 0.42u 角自動スライド補正を実装
@@ -559,11 +559,14 @@ function tryAxisMove(x, z, delta, axis, radius, opts) {
 const _cornerAssistOut = { x: 0, z: 0, slid: false, slidDist: 0 };
 
 /**
- * 2段広域コーナー吸い込みアシスト（ゼロアロケーション）
+ * 3段広域コーナー吸い込みアシスト（ゼロアロケーション）
  * - 第1段（同セル内全域 0.50u）：進行先セルが空いていて通路中心からのズレが 0.50u 以内なら直交方向へ自動スライド
  * - 第2段（隣セル曲がり角マグネット 0.58u）：進行先が柱・レンガ等で塞がっている際、直交する隣セルと
  *   その進行先セルが共に通行可能かつ実体爆風なし（2セル爆風安全ガード）で、隣通路中心まで 0.58u 以内なら自動滑り込み
  *   ※柱中央の幅 0.84u（中心 ±0.42u）は完全中立安全帯となり、柱裏爆風待機中の勝手な吸い込みは 0%
+ * - 第3段（はみ出しスライド）：第1段・第2段が不成立でも、円形ボディがブロック側面からはみ出している
+ *   （中心ズレ > TILE_SIZE*0.5 - radius）場合は、はみ出しの大きい側の通路中心へ自動滑り込み（2セル爆風安全ガード付）
+ *   ※はみ出しのない正面中央（ズレ 0.16u 以下）は中立のまま吸い込まれない
  *
  * @param {number} nx
  * @param {number} nz
@@ -634,6 +637,37 @@ function tryCornerSlideAssist(nx, nz, axis, dirSign, maxSlideDist, radius, opts,
         _cornerAssistOut.slidDist = moved;
       }
     }
+
+    // 第3段：はみ出しスライド（ボディがブロック側面からはみ出している側へ自動滑り込み＋2セル爆風安全ガード）
+    if (!_cornerAssistOut.slid) {
+      const protrusionMin = TILE_SIZE * 0.5 - radius;
+      const centerZ = gridToWorldZ(curRow, rows);
+      let bestSideDiffZ = 0;
+      let bestProtrusionZ = protrusionMin + 0.002;
+      for (let side = -1; side <= 1; side += 2) {
+        const adjRow = curRow + side;
+        if (isCellBlockedForActor(curCol, adjRow, opts)) continue;
+        if (isCellBlockedForActor(nextCol, adjRow, opts)) continue;
+        if (hasActiveBlastAtCell(curCol, adjRow) || hasActiveBlastAtCell(nextCol, adjRow)) continue;
+
+        const protrusion = side * (nz - centerZ);
+        if (protrusion > bestProtrusionZ) {
+          bestProtrusionZ = protrusion;
+          bestSideDiffZ = gridToWorldZ(adjRow, rows) - nz;
+        }
+      }
+
+      if (bestSideDiffZ !== 0) {
+        const assistDeltaZ = Math.sign(bestSideDiffZ) * Math.min(Math.abs(bestSideDiffZ), maxSlideDist);
+        const ar = tryAxisMove(nx, nz, assistDeltaZ, 'z', radius, opts);
+        const moved = Math.abs(ar.pos - nz);
+        if (moved > 0.0002) {
+          _cornerAssistOut.z = ar.pos;
+          _cornerAssistOut.slid = true;
+          _cornerAssistOut.slidDist = moved;
+        }
+      }
+    }
   } else {
     const nextRow = curRow + dirSign;
 
@@ -683,15 +717,46 @@ function tryCornerSlideAssist(nx, nz, axis, dirSign, maxSlideDist, radius, opts,
         _cornerAssistOut.slidDist = moved;
       }
     }
+
+    // 第3段：はみ出しスライド（ボディがブロック側面からはみ出している側へ自動滑り込み＋2セル爆風安全ガード）
+    if (!_cornerAssistOut.slid) {
+      const protrusionMin = TILE_SIZE * 0.5 - radius;
+      const centerX = gridToWorldX(curCol, cols);
+      let bestSideDiffX = 0;
+      let bestProtrusionX = protrusionMin + 0.002;
+      for (let side = -1; side <= 1; side += 2) {
+        const adjCol = curCol + side;
+        if (isCellBlockedForActor(adjCol, curRow, opts)) continue;
+        if (isCellBlockedForActor(adjCol, nextRow, opts)) continue;
+        if (hasActiveBlastAtCell(adjCol, curRow) || hasActiveBlastAtCell(adjCol, nextRow)) continue;
+
+        const protrusion = side * (nx - centerX);
+        if (protrusion > bestProtrusionX) {
+          bestProtrusionX = protrusion;
+          bestSideDiffX = gridToWorldX(adjCol, cols) - nx;
+        }
+      }
+
+      if (bestSideDiffX !== 0) {
+        const assistDeltaX = Math.sign(bestSideDiffX) * Math.min(Math.abs(bestSideDiffX), maxSlideDist);
+        const ar = tryAxisMove(nx, nz, assistDeltaX, 'x', radius, opts);
+        const moved = Math.abs(ar.pos - nx);
+        if (moved > 0.0002) {
+          _cornerAssistOut.x = ar.pos;
+          _cornerAssistOut.slid = true;
+          _cornerAssistOut.slidDist = moved;
+        }
+      }
+    }
   }
 
   return _cornerAssistOut;
 }
 
 /**
- * ボンバーマン専用 グリッド移動（Wall-Aware Smart Axis Resolver ＋ 2段広域コーナー吸い込み 0.50u/0.58u）
+ * ボンバーマン専用 グリッド移動（Wall-Aware Smart Axis Resolver ＋ 3段広域コーナー吸い込み 0.50u/0.58u/はみ出し）
  * - 状況A（主軸P通行可）：主軸Pへ 100% フルスピード直進（斜め減速 0%）
- * - 状況B（主軸P壁・柱角接触）：2段角吸い込み（同セル 0.50u → 隣セル曲がり角 0.58u［2セル爆風ガード付］）を優先評価し、
+ * - 状況B（主軸P壁・柱角接触）：3段角吸い込み（同セル 0.50u → 隣セル曲がり角 0.58u［2セル爆風ガード付］→ はみ出しスライド）を優先評価し、
  *   スライド完了後の余剰移動距離を同一サブステップで主軸Pへ安全再適用（角通過減速ロス 0%・最高速度上限厳守）
  * - 状況C（PCキーボード斜め同時押し等）：主軸角補正不成立時に副軸Sへ自動迂回＆副軸2段角補正
  *
