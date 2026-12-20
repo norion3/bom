@@ -1,11 +1,12 @@
 /**
  * actor_meshes.js
- * @version v1.3 (Semi-Matte Anti-Glare Robot Armor Material Tuning for 4-Color Clarity - Phase C13)
+ * @version v1.4 (Dahl Gold Cone Top Accent Replacing Torus Band for Top-Down Readability - Phase L3)
  * @changes
- *   - 64°見下ろし強照明下でのロボット頭頂部の白飛び（ハイライト飽和による4色差圧縮）を解消するため、paintRobotMaterialInPlace() および createFallbackRobot() の装甲（main）質感をセミマット・トイプラスチック調（roughness: 0.56 / metalness: 0.08 / emissiveIntensity: 0.16）へ調整
- *   - 上記ロボット装甲質感調整およびヘッダー来歴以外の getEnemyShockMaterial()・addCuteMascotEyes()・敵キャラクター全8種メッシュ工場・スリム楕円オーラ・インプレース色変更・3モーフ AnimController は v1.2 のまま 100% 維持
+ *   - ダルの頭上アクセントを金帯トーラス（外径0.445で体半径0.40を超えてはみ出し、上から見ると輪っかに見える）から、オニールの芽と同系の金の円錐（半径0.13・高さ0.28・中心y=0.92）へ置換。金色はダル固有の目印として維持し、8種の頭上アクセント体系と上からの一瞬識別を保つ
+ *   - 上記ダルのアクセント置換およびヘッダー来歴以外の getEnemyShockMaterial()・addCuteMascotEyes()・敵キャラクター全8種メッシュ工場（ダル以外）・4色ロボット着色・スリム楕円オーラ・インプレース色変更・3モーフ AnimController は v1.3 のまま 100% 維持
  *
  * @history
+ *   - v1.3 (Phase C13): 64°見下ろし強照明下でのロボット頭頂部の白飛び対策として装甲質感をセミマット化（roughness: 0.56 / metalness: 0.08 / emissiveIntensity: 0.16）
  *   - v1.2 (Phase Q3): 敵撃破ヒット時のボディ白フラッシュ用共有マテリアル getEnemyShockMaterial() を追加
  *   - v1.1 (Phase N2): addCuteMascotEyes() で左右の目パーツをグループ化して enemy-eye-l / enemy-eye-r 名を付与
  *   - v1.0 (Refactor Phase RF5): materials.js (v2.6) の4分割リファクタリング第3弾として、敵8種・4色ロボ・オーラ・AnimController を分離
@@ -334,22 +335,18 @@ export function createEnemyMesh(enemyType = ENEMY_TYPES.BALLOM) {
     tip.position.y = 0.92;
     group.add(tip);
   } else if (enemyType === ENEMY_TYPES.DAHL) {
-    // ダル：赤いダルマ／タル風の金帯ハチマキ
-    const bandGeo = getSharedGeometry('enemy_dahl_band', () => {
-      const g = new THREE.TorusGeometry(0.39, 0.055, 8, 20);
-      g.rotateX(Math.PI / 2);
-      return g;
-    });
-    const bandMat = getSharedStandardMat('enemy_dahl_gold', {
+    // ダル：赤いダルマ風の金のとんがり（オニールの芽と同系の円錐を金色で差別化・上からは金の点に見える）
+    const coneGeo = getSharedGeometry('enemy_dahl_cone', () => new THREE.ConeGeometry(0.13, 0.28, 10));
+    const coneMat = getSharedStandardMat('enemy_dahl_gold', {
       color: 0xfacc15,
       emissive: 0xca8a04,
       emissiveIntensity: 0.32,
       metalness: 0.65,
       roughness: 0.25
     });
-    const band = new THREE.Mesh(bandGeo, bandMat);
-    band.position.y = 0.66;
-    group.add(band);
+    const cone = new THREE.Mesh(coneGeo, coneMat);
+    cone.position.y = 0.92;
+    group.add(cone);
   } else {
     // ミンボー：エメラルドマスコットの愛らしいツイン丸耳
     const earGeo = getSharedGeometry('enemy_minvo_ear', () => new THREE.SphereGeometry(0.12, 8, 8));
