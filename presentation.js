@@ -1,12 +1,12 @@
 /**
  * presentation.js
- * @version v2.3 (Enemy-Avoiding Death Fall Solver with Anti-Overlap Centering Shift - Phase L4)
+ * @version v2.4 (Gate 'PERFECT!' Clear Quip to No-Damage Clears Only - Phase F8)
  * @changes
- *   - 敵接触死で倒れた自機が敵キャラと被る問題への対策として、Smart Fall-Direction Solver（resolveSafeDeathFallPose）に敵回避を組み込んだ。死亡時点で最寄りの生存敵が MISS_ENEMY_AVOID_DIST = 1.2u 以内にいる場合のみ発動し、(1) 敵が隣接マス中心から MISS_ENEMY_DIR_EXCLUDE_DIST = 0.9u 以内にある方向を倒れ先候補から除外、(2) 残候補では敵方向との内積が最小（＝最も反対）の方向を優先し同点は従来優先順（北→東/西→南）で決定、(3) センタリング目標へ敵と反対方向の追加シフトを中心間距離に応じて最大 MISS_ENEMY_AVOID_SHIFT_MAX = +0.16u 加え、目標の自マス中心からの総オフセットを MISS_TARGET_OFFSET_MAX = 0.30u にクランプする
- *   - 最寄り敵が 1.2u より遠い／存在しない場合（爆風死を含む）は敵回避が一切発動せず、倒れ方向・センタリング目標とも v2.2 の選定結果と完全一致する。四方封鎖時の天面リフトも従来どおり維持し、残候補がゼロの場合は従来選定へフォールバックする
- *   - 上記ソルバー拡張と新規定数（MISS_ENEMY_AVOID_DIST / MISS_ENEMY_DIR_EXCLUDE_DIST / MISS_ENEMY_AVOID_SHIFT_MAX / MISS_TARGET_OFFSET_MAX / MISS_FALL_DIRS）以外の第1拍ビクッ反応・等速爆風同期ディレイ・頭上テキスト撤去・全14モーション＆3表情モーフ制御・祝福シャッフルバッグ・タイトル待機・クリア／ボーナス／50面エンディング演出は v2.2 のまま 100% 維持
+ *   - 全コード監査（2026-12-21）の演出是正 V-11：ステージクリア祝福フレーズの 'PERFECT!' が被弾クリアでも表示され、NO DAMAGE ボーナス／PERFECT アイテムと用語が衝突していた問題を修正。抽選結果が 'PERFECT!' かつ stageRuntime.tookDamageInStage が true の場合のみ 'STAGE CLEAR!' へ置換し、無傷クリアでは従来どおり 'PERFECT!' が出る（シャッフルバッグの抽選自体は不変）
+ *   - 上記およびヘッダー来歴以外の第1拍ビクッ反応・等速爆風同期ディレイ・頭上テキスト撤去・全14モーション＆3表情モーフ制御・祝福シャッフルバッグ・タイトル待機・クリア／ボーナス／50面エンディング演出・敵回避倒れ方向ソルバーは v2.3 のまま 100% 維持
  *
  * @history
+ *   - v2.3 (Phase L4): 敵接触死の被り回避として resolveSafeDeathFallPose に敵回避（候補除外・反対方向優先・最大 +0.16u の反敵センタリング）を組み込み。敵が近くにいない場合は v2.2 の選定と完全一致
  *   - v2.2 (Phase Q5): 自機被弾第1拍の描画メッシュ限定ビクッ震え（±0.028u）と軽い仰け反り（最大 -0.14 rad）を実装し、論理座標・カメラを一切揺らさず既存 Death へ接続
  *   - v2.1 (Phase N6): ミス／ゲームオーバー時の頭上フローティングテキストを完全撤去し、既存 Death（後ろ倒れ＋バラバラ）を最大活用する Smart Fall-Direction Solver および等速爆風同期ディレイ（0.18〜0.42s）を実装
  *   - v2.0 (Phase 10): 縦型スクロールボンバーマン専用の全14モーション＆3表情モーフ統合制御・境界連続禁止シャッフルバッグ祝福2段コンボ・各種余韻アニメーション管理を実装
@@ -862,7 +862,11 @@ export function initStageClearPresentation() {
   spawnParticles(player.x, 0.75, player.z, 0x34d399, 18, 5.6);
   spawnParticles(player.x, 0.75, player.z, 0xfacc15, 16, 5.4);
 
-  const phrase = drawFromShuffleBag(clearQuipBagState, STAGE_CLEAR_QUIPS) || 'STAGE CLEAR!';
+  let phrase = drawFromShuffleBag(clearQuipBagState, STAGE_CLEAR_QUIPS) || 'STAGE CLEAR!';
+  // 'PERFECT!' は無傷クリア専用（被弾クリアでは NO DAMAGE ボーナス／PERFECT アイテムと用語が衝突するため置換）
+  if (phrase === 'PERFECT!' && stageRuntime.tookDamageInStage) {
+    phrase = 'STAGE CLEAR!';
+  }
   enqueueFloatText(player.x, 1.40, player.z, phrase, 'emerald');
   afterglowAnimState.quipSent = true;
 }

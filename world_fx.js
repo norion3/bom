@@ -1,11 +1,12 @@
 /**
  * world_fx.js
- * @version v1.5 (Fix Remote Target Ring to Track Oldest Un-Detonated Bomb by Minimum b.id After swapRemoveAt - Bugfix)
+ * @version v1.6 (Cache Item & Secret Icon Refs in Mesh userData - Phase F6)
  * @changes
- *   - updateStageVisuals() セクション 3) のリモコンターゲットリング（青い円）探索ロジックを、swapRemoveAt() による配列順序入れ替えの影響を受ける先頭要素一致（break）から、bomb_blast_core.js の findOldestRemoteBombForSlot() と同一の最小 b.id 探索（!b.remoteDetonated && !b.isPredicted ガード付き・循環参照ゼロ・ゼロアロケーション）へ修正し、2発目以降も「次に起爆される爆弾」と100%一致させた
- *   - 上記リモコンターゲットリング対象探索修正およびヘッダー来歴以外のコンテキスト注入・案Cドア 0.18s スライド収納＆黄金 ▼ ガイド・初代FC忠実ソフトレンガ3段階赤熱崩壊（0.32s）・敵撃破3拍子（0.66s）・マルチサドンデス・シークレット3D管理・マルチ敗者ドロップ・アイテムボビング・オーラ更新は v1.4 のまま 100% 維持
+ *   - 全コード監査（2026-12-21）の描画是正 D8：updateStageVisuals() のアイテム／シークレット演出で毎描画フレーム実行していた getObjectByName('item-icon' / 'secret-icon') を、扉（doorRefs）と同型のメッシュ userData キャッシュ（itemIconRef / secretIconRef）へ置換。メッシュが再生成されれば userData ごと新規になるため陳腐化せず、表示内容は v1.5 のまま 100% 不変
+ *   - 上記およびヘッダー来歴以外のコンテキスト注入・案Cドア 0.18s スライド収納＆黄金 ▼ ガイド・初代FC忠実ソフトレンガ3段階赤熱崩壊（0.32s）・敵撃破3拍子（0.66s）・マルチサドンデス・シークレット3D管理・マルチ敗者ドロップ・アイテムボビング・オーラ更新は v1.5 のまま 100% 維持
  *
  * @history
+ *   - v1.5 (Bugfix): リモコンターゲットリングの探索を findOldestRemoteBombForSlot() と同一の最小 b.id 探索へ修正し、2発目以降も「次に起爆される爆弾」と100%一致させた
  *   - v1.4 (Phase C14): 初代FC実機動画忠実のソフトブロック3段階赤熱崩壊（0.00〜0.12s 赤熱レンガ → 0.12〜0.24s 透過ドット破片 getSoftBrickShatterMaterial 切替 → 0.24〜0.32s 火の粉霧散）および赤熱＆橙黄パーティクル（計8粒）へ刷新
  *   - v1.3 (Phase Q4): 敵撃破演出を膨張ゼロ・総尺 0.66s の3拍子（0.32s body単体白点滅＆1.65x目見開き → 0.22s 爆風晴れギョッ顔見せ → 0.12s 縮小消滅＆14粒放射）へ刷新
  *   - v1.2 (Phase N4): 敵撃破演出を正面 1.45倍目見開き静止（0.36s）→ スッと縮小消滅（0.14s）の自然2拍子（計 0.50s）へ刷新
@@ -646,7 +647,8 @@ export function updateStageVisuals(dt, simTimeSec) {
   for (let i = 0; i < entities.items.length; i++) {
     const it = entities.items[i];
     if (!it || !it.revealed || it.collected || it.destroyed || !it.mesh) continue;
-    const icon = it.mesh.getObjectByName('item-icon');
+    const itUd = it.mesh.userData || (it.mesh.userData = {});
+    const icon = itUd.itemIconRef || (itUd.itemIconRef = it.mesh.getObjectByName('item-icon'));
     if (icon) {
       const isTemp = Boolean(it.mesh.userData && it.mesh.userData.isTemporaryItem);
       icon.rotation.y = 0;
@@ -661,7 +663,8 @@ export function updateStageVisuals(dt, simTimeSec) {
   // 2.2) 出現済みシークレットボーナス6種パネル：正面見下ろし固定ボビング＆華やか脈動＆定期スパークル
   const sec = stageRuntime.secret;
   if (sec && sec.spawned && !sec.collected && sec.mesh) {
-    const secIcon = sec.mesh.getObjectByName('secret-icon');
+    const secUd = sec.mesh.userData || (sec.mesh.userData = {});
+    const secIcon = secUd.secretIconRef || (secUd.secretIconRef = sec.mesh.getObjectByName('secret-icon'));
     if (secIcon) {
       secIcon.rotation.y = 0;
       secIcon.position.y = 0.08 + Math.sin(t * 4.6) * 0.055;

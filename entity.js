@@ -1,12 +1,15 @@
 /**
  * entity.js
- * @version v3.2 (Item Trap Easing: Item Survives Blast & Spawn Count Split Door 3 / Item 2 - Phase E3)
+ * @version v3.3 (Item Trap & Timeout Score Caps, Blast Hit Pre-Filter & Bomb Mesh Ref Cache - Phase F3)
  * @changes
- *   - ソロバランス優しめ調整（Phase E3）として、ソロのアイテム誤爆トラップを緩和：露出アイテムに爆風が当たってもアイテムを消滅させずその場に残し（取得可能なまま）、出現する対応敵を ITEM_BLAST_SPAWN_COUNT = 2 へ削減。同一アイテムの再誤爆連続発動は、発動時に revealProtectUntil へ扉と同値のクールダウン（DOOR_BLAST_COOLDOWN_SEC = 3.0s）を書き戻して防止
- *   - 扉誤爆トラップは DOOR_BLAST_SPAWN_COUNT = 3（constants.js v2.10 で 4 → 3）を参照する既存コードのまま出現数のみ連動（再封印・クールダウン・得点上限は不変）
- *   - マルチのアイテム誤爆は従来どおり消滅（トラップ出現なし）で 100% 無変更。上記以外の爆風クリア待機トラップキュー・0.38s ポップアップ猶予・開錠扉即時再封印・敵8種AI・直前爆弾すり抜け防止・0.56u接触＆爆弾シールド・ソロ制限時間＆ポンタン襲来・ボーナス面30秒進行・デバッグ検証ヘルパー3種は v3.1 のまま 100% 維持
+ *   - 全コード監査（2026-12-21）のバランス是正 B-1：アイテム誤爆トラップ敵にも扉側と同型の得点封鎖を適用。enqueueTrapEnemyWave() に isItemPenalty フラグを追加し、出現敵へ fromItemPenalty を伝播。killEnemyByBlast() で stageRuntime.itemBonusScoreCount が ITEM_BONUS_ENEMY_SCORE_CAP = 8 に達した後のアイテムトラップ敵は 0点（KO! 表示のみ）とし、誤爆の無制限反復によるスコア量産を封鎖（出現そのもの・アイテム存続・クールダウンは v3.2 のまま不変）
+ *   - 同 B-3：時間切れポンタン襲来で出現した敵へ fromTimeoutPenalty を付与し、killEnemyByBlast() で素点を TIMEOUT_PONTAN_SCORE_CAP = 100（最弱通常敵バロムと同額）へ抑制。「罰」が高額スコア源になる逆インセンティブを是正（襲来の体数・速度・挙動は不変）
+ *   - 同 P2：updateBlasts() の敵判定に AABB 事前フィルタ（BLAST_ENEMY_REACH = BLAST_HIT_HALF + ENEMY_HIT_RADIUS = 0.75u）を追加。circleIntersectsSquareXZ() が true になるための必要条件のみで除外するため判定結果は従来と完全一致し、遠方の爆風セル×敵ペアの精密判定だけを省略する
+ *   - 同 P5：updateBombs() の毎サブステップ getObjectByName('bomb-body' / 'bomb-spark') を、メッシュ同一性ガード付きの参照キャッシュ（b._visMesh / b._bodyRef / b._sparkRef）へ置換。materials.js の blastRefs や敵ポンタン _flameRefs と同じ方式に統一（表示内容は不変）
+ *   - マルチのアイテム誤爆は従来どおり消滅（トラップ出現なし）で 100% 無変更。上記以外の爆風クリア待機トラップキュー・0.38s ポップアップ猶予・開錠扉即時再封印・敵8種AI・直前爆弾すり抜け防止・0.56u接触＆爆弾シールド・ソロ制限時間＆ポンタン襲来・ボーナス面30秒進行・デバッグ検証ヘルパー3種は v3.2 のまま 100% 維持
  *
  * @history
+ *   - v3.2 (Phase E3): ソロのアイテム誤爆トラップを緩和（アイテム存続＋出現敵 ITEM_BLAST_SPAWN_COUNT = 2、再誤爆防止クールダウン 3.0s 書き戻し）。扉誤爆は出現数 3 のみ連動、マルチは無変更
  *   - v3.1 (Phase K4): Phase K1 で新設した bomb_blast_core.js (v1.0) から executeCrossBlast / animateBlastMesh / updateBlastsVisualOnly をインポートし、main.js 無修正互換維持のため updateBlastsVisualOnly を再エクスポート。敵爆風撃破の二重実装を解消する単一ヘルパー killEnemyByBlast() を抽出し、通常爆風ヒット（updateBlasts）と破壊レンガ内部の壁通過敵撃破（detonateBomb の onBrickBroken フック）の両方から共通利用。detonateBomb() の十字爆風展開＆レンガ破壊処理を executeCrossBlast() へ委譲（レンガ破壊マスは実体爆風なし・レンガ裏の敵/自機同時撃破バグを根治）し、破壊レンガ内部の WALLPASS 自機/CPU被弾はビットマスクへ遅延記録して全4方向完遂後に発火することで途中フェーズ遷移による倒れ方向＆盤面不整合を物理遮断。bomb_blast_core.js へ移設済みの animateBlastMesh() / updateBlastsVisualOnly() 本体・BLAST_DIST_DELAY_SEC および不要 import（TILE_SIZE / BOMB_FUSE_SEC / BLAST_DURATION_SEC / BRICK_BLAST_BLOCK_SEC / acquireBlastMesh / revealItemVisual / computeCrossBlastCells）をクリーン整理し、それ以外の爆風クリア待機トラップキュー・0.38s ポップアップ猶予・開錠扉即時再封印・敵8種AI・直前爆弾すり抜け防止・0.56u接触＆爆弾シールド・ソロ制限時間＆ポンタン襲来・ボーナス面30秒進行・デバッグ検証ヘルパー3種は v3.0 のまま 100% 維持
  *   - v3.0 (Phase T3): 扉／アイテム誤爆トラップを爆風クリア待機キュー＆中心順次ポップアップ（0.22s間隔・空き方向ラウンドロビン・0.38s移動/接触/爆風無敵猶予・開錠扉0.000s即時再封印）へ刷新
  *   - v2.9 (Phase B5): constants.js (v2.7) の BRICK_BLAST_BLOCK_SEC をインポートし、detonateBomb() でソフトレンガ破壊瞬間に stageRuntime.brickBlastBlockUntil[idx] = simNow + BRICK_BLAST_BLOCK_SEC を記録して崩壊中レンガ誘爆貫通を物理遮断
@@ -36,6 +39,8 @@ import {
   DOOR_BLAST_SPAWN_COUNT,
   ITEM_BLAST_SPAWN_COUNT,
   DOOR_BONUS_ENEMY_SCORE_CAP,
+  ITEM_BONUS_ENEMY_SCORE_CAP,
+  TIMEOUT_PONTAN_SCORE_CAP,
   TRAP_SPAWN_INTERVAL_SEC,
   TRAP_ENEMY_SPAWN_GRACE_SEC,
   ITEM_META,
@@ -141,6 +146,9 @@ const ENEMY_UTURN_OFFSET_CLAMP = 0.14;
 /** 爆風セルの当たり判定半幅（1.0u マスよりわずかに絞り角かすり理不尽死を防止） */
 const BLAST_HIT_HALF = 0.41;
 
+/** 爆風×敵判定の AABB 事前フィルタ到達距離（BLAST_HIT_HALF + ENEMY_HIT_RADIUS = 0.75u：精密判定が true になる必要条件） */
+const BLAST_ENEMY_REACH = BLAST_HIT_HALF + ENEMY_HIT_RADIUS;
+
 /** 扉／アイテム誤爆トラップの爆風消滅後マージン（秒）および床下ポップアップ弧高さ */
 const TRAP_BLAST_CLEAR_MARGIN_SEC = 0.04;
 const TRAP_POPUP_ARC_HEIGHT = 0.36;
@@ -236,6 +244,8 @@ function triggerTimeoutPontanWave() {
     const cell = pool[i];
     const spawned = spawnEnemyEntity(ENEMY_TYPES.PONTAN, cell.col, cell.row);
     if (spawned) {
+      // 時間切れ襲来敵は得点上限（TIMEOUT_PONTAN_SCORE_CAP）の対象として標識
+      spawned.fromTimeoutPenalty = true;
       spawnParticles(spawned.x, 0.45, spawned.z, 0xfde047, 8, 4.6);
     }
   }
@@ -406,8 +416,9 @@ function pickOpenTrapDirection(col, row, wallPass, spawnedIdx) {
  * @param {number} centerRow
  * @param {number} [count=DOOR_BLAST_SPAWN_COUNT]
  * @param {boolean} [isDoorPenalty=false] 扉誤爆由来の場合 true（1ステージ8体得点上限対象）
+ * @param {boolean} [isItemPenalty=false] アイテム誤爆由来の場合 true（1ステージ8体得点上限対象・扉側と同型）
  */
-function enqueueTrapEnemyWave(enemyType, centerCol, centerRow, count = DOOR_BLAST_SPAWN_COUNT, isDoorPenalty = false) {
+function enqueueTrapEnemyWave(enemyType, centerCol, centerRow, count = DOOR_BLAST_SPAWN_COUNT, isDoorPenalty = false, isItemPenalty = false) {
   const queue = stageRuntime.pendingTrapSpawns;
   if (!queue) return;
 
@@ -434,6 +445,7 @@ function enqueueTrapEnemyWave(enemyType, centerCol, centerRow, count = DOOR_BLAS
     remaining: safeCount,
     spawnedCount: 0,
     isDoorPenalty: Boolean(isDoorPenalty),
+    isItemPenalty: Boolean(isItemPenalty),
     clearWaitTimer: TRAP_BLAST_CLEAR_MARGIN_SEC,
     nextSpawnTimer: 0
   });
@@ -482,6 +494,10 @@ function updatePendingTrapSpawns(dt) {
     });
 
     if (spawned) {
+      // アイテム誤爆由来は得点封鎖カウンタの対象として標識（spawnEnemyEntity の options 外のため出現後に付与）
+      if (wave.isItemPenalty) {
+        spawned.fromItemPenalty = true;
+      }
       const baseScale = safeFinite(meta.scale, 0.88);
       spawned.spawnGraceTimer = TRAP_ENEMY_SPAWN_GRACE_SEC;
       spawned.spawnGraceMax = TRAP_ENEMY_SPAWN_GRACE_SEC;
@@ -531,8 +547,12 @@ function killEnemyByBlast(en, enemyIdx, chainId, ownerSlot, blastSeq, isMulti) {
   en.alive = false;
   const ex = en.x;
   const ez = en.z;
-  const baseScore = en.score || 100;
+  // 時間切れ襲来敵は素点を最弱通常敵（バロム 100点）と同額へ抑制し、「罰」のスコア源化を防止
+  const baseScore = en.fromTimeoutPenalty
+    ? Math.min(en.score || 100, TIMEOUT_PONTAN_SCORE_CAP)
+    : (en.score || 100);
   const isDoorPenalty = Boolean(en.fromDoorPenalty);
+  const isItemPenalty = Boolean(en.fromItemPenalty);
   const enemyMeta = ENEMY_META[en.type];
   const colorHex = enemyMeta ? enemyMeta.bodyHex : 0xf97316;
 
@@ -546,9 +566,16 @@ function killEnemyByBlast(en, enemyIdx, chainId, ownerSlot, blastSeq, isMulti) {
   if (!isMulti && isDoorPenalty && stageRuntime.doorBonusScoreCount >= DOOR_BONUS_ENEMY_SCORE_CAP) {
     sound.playEnemyKill(1);
     enqueueFloatText(ex, 0.95, ez, 'KO!', 'sky');
+  } else if (!isMulti && isItemPenalty && stageRuntime.itemBonusScoreCount >= ITEM_BONUS_ENEMY_SCORE_CAP) {
+    // アイテム誤爆トラップ敵も扉側と同型に得点封鎖（上限到達後は 0点・KO! 表示のみ）
+    sound.playEnemyKill(1);
+    enqueueFloatText(ex, 0.95, ez, 'KO!', 'sky');
   } else {
     if (!isMulti && isDoorPenalty) {
       stageRuntime.doorBonusScoreCount += 1;
+    }
+    if (!isMulti && isItemPenalty) {
+      stageRuntime.itemBonusScoreCount += 1;
     }
     const res = awardChainKillScore(chainId, baseScore, ex, 0.95, ez, ownerSlot);
     sound.playEnemyKill(res.killIndex);
@@ -692,7 +719,7 @@ function detonateBomb(bomb, isMulti) {
               const penaltyEnemy = (itemMeta && itemMeta.blastEnemy) ? itemMeta.blastEnemy : ENEMY_TYPES.BALLOM;
               triggerHazardReaction('surprised');
               enqueueFloatText(wx, 1.30, wz, `ITEM TRAP! x${ITEM_BLAST_SPAWN_COUNT}`, 'rose');
-              enqueueTrapEnemyWave(penaltyEnemy, c, r, ITEM_BLAST_SPAWN_COUNT, false);
+              enqueueTrapEnemyWave(penaltyEnemy, c, r, ITEM_BLAST_SPAWN_COUNT, false, true);
             } else {
               // マルチ：従来どおりアイテム消滅（トラップ出現なし・100%無変更）
               it.destroyed = true;
@@ -800,8 +827,14 @@ function updateBombs(dt, isMulti, isMultiGuest) {
 
     // 3D ビジュアル更新（警告赤発光・脈動・着地ポヨン）
     if (b.mesh) {
-      const body = b.mesh.getObjectByName('bomb-body');
-      const spark = b.mesh.getObjectByName('bomb-spark');
+      // 子ノード参照はメッシュが差し替わった時だけ再探索してキャッシュ（毎サブステップの getObjectByName を排除）
+      if (b._visMesh !== b.mesh) {
+        b._visMesh = b.mesh;
+        b._bodyRef = b.mesh.getObjectByName('bomb-body');
+        b._sparkRef = b.mesh.getObjectByName('bomb-spark');
+      }
+      const body = b._bodyRef;
+      const spark = b._sparkRef;
       const isWarn = shouldCountDown && b.fuseTimer <= BOMB_WARN_SEC;
 
       if (body) {
@@ -874,6 +907,12 @@ function updateBlasts(dt, isMulti, isMultiGuest) {
         if (!en || !en.alive) continue;
         if (en.spawnGraceTimer > 0) continue;
         if (en.lastHitBlastSeq === bl.blastSeq) continue;
+
+        // AABB 事前フィルタ（精密判定が true になる必要条件のみで除外するため結果は完全一致）
+        const reachDx = en.x - bl.x;
+        if (reachDx > BLAST_ENEMY_REACH || reachDx < -BLAST_ENEMY_REACH) continue;
+        const reachDz = en.z - bl.z;
+        if (reachDz > BLAST_ENEMY_REACH || reachDz < -BLAST_ENEMY_REACH) continue;
 
         if (circleIntersectsSquareXZ(en.x, en.z, ENEMY_HIT_RADIUS, bl.x, bl.z, BLAST_HIT_HALF)) {
           killEnemyByBlast(en, e, bl.chainId, bl.ownerSlot, bl.blastSeq, isMulti);
