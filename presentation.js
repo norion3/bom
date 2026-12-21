@@ -1,12 +1,13 @@
 /**
  * presentation.js
- * @version v2.2 (Mesh-Only First-Beat Hit Flinch Shake & Subtle Tilt with Zero Camera Jitter - Phase Q5)
+ * @version v2.3 (Enemy-Avoiding Death Fall Solver with Anti-Overlap Centering Shift - Phase L4)
  * @changes
- *   - 自機被弾第1拍（爆風消滅待ちの 0.00〜0.22s）の棒立ち感を解消するため、論理座標 player.x / player.z を一切揺らさず描画メッシュ（pg.position / pg.rotation.x）のみへ減衰ビクッ震え（±0.028u）と一瞬の軽い仰け反り（最大 -0.14 rad → 自動 0 復帰）を適用
- *   - No モーション等の別クリップ切替は行わず Idle ＋ Surprised を維持し、deathDelaySec = 0.18s〜0.42s の全ケースでポーズ飛び 0・カメラガタつき 0px のまま第2拍の既存 Death（後ろ倒れ＆バラバラ）へ滑らかに接続
- *   - 上記第1拍ビクッ描画オフセットおよびヘッダー来歴以外の Smart Fall-Direction Solver・等速爆風同期ディレイ・頭上テキスト撤去・全14モーション＆3表情モーフ制御・祝福シャッフルバッグ・タイトル待機・クリア／ボーナス／50面エンディング演出は v2.1 のまま 100% 維持
+ *   - 敵接触死で倒れた自機が敵キャラと被る問題への対策として、Smart Fall-Direction Solver（resolveSafeDeathFallPose）に敵回避を組み込んだ。死亡時点で最寄りの生存敵が MISS_ENEMY_AVOID_DIST = 1.2u 以内にいる場合のみ発動し、(1) 敵が隣接マス中心から MISS_ENEMY_DIR_EXCLUDE_DIST = 0.9u 以内にある方向を倒れ先候補から除外、(2) 残候補では敵方向との内積が最小（＝最も反対）の方向を優先し同点は従来優先順（北→東/西→南）で決定、(3) センタリング目標へ敵と反対方向の追加シフトを中心間距離に応じて最大 MISS_ENEMY_AVOID_SHIFT_MAX = +0.16u 加え、目標の自マス中心からの総オフセットを MISS_TARGET_OFFSET_MAX = 0.30u にクランプする
+ *   - 最寄り敵が 1.2u より遠い／存在しない場合（爆風死を含む）は敵回避が一切発動せず、倒れ方向・センタリング目標とも v2.2 の選定結果と完全一致する。四方封鎖時の天面リフトも従来どおり維持し、残候補がゼロの場合は従来選定へフォールバックする
+ *   - 上記ソルバー拡張と新規定数（MISS_ENEMY_AVOID_DIST / MISS_ENEMY_DIR_EXCLUDE_DIST / MISS_ENEMY_AVOID_SHIFT_MAX / MISS_TARGET_OFFSET_MAX / MISS_FALL_DIRS）以外の第1拍ビクッ反応・等速爆風同期ディレイ・頭上テキスト撤去・全14モーション＆3表情モーフ制御・祝福シャッフルバッグ・タイトル待機・クリア／ボーナス／50面エンディング演出は v2.2 のまま 100% 維持
  *
  * @history
+ *   - v2.2 (Phase Q5): 自機被弾第1拍の描画メッシュ限定ビクッ震え（±0.028u）と軽い仰け反り（最大 -0.14 rad）を実装し、論理座標・カメラを一切揺らさず既存 Death へ接続
  *   - v2.1 (Phase N6): ミス／ゲームオーバー時の頭上フローティングテキストを完全撤去し、既存 Death（後ろ倒れ＋バラバラ）を最大活用する Smart Fall-Direction Solver および等速爆風同期ディレイ（0.18〜0.42s）を実装
  *   - v2.0 (Phase 10): 縦型スクロールボンバーマン専用の全14モーション＆3表情モーフ統合制御・境界連続禁止シャッフルバッグ祝福2段コンボ・各種余韻アニメーション管理を実装
  *
@@ -138,6 +139,21 @@ const MISS_BOXED_IN_LIFT_Y = 0.62;
 const MISS_HIT_FLINCH_SEC = 0.22;
 const MISS_HIT_SHAKE_AMP = 0.028;
 const MISS_HIT_TILT_RAD = -0.14;
+
+/** 死亡時被り回避（敵接触死で倒れた自機が敵と重なる問題への対策）用定数群 */
+const MISS_ENEMY_AVOID_DIST = 1.2;
+const MISS_ENEMY_DIR_EXCLUDE_DIST = 0.9;
+const MISS_ENEMY_DIR_EXCLUDE_DIST_SQ = MISS_ENEMY_DIR_EXCLUDE_DIST * MISS_ENEMY_DIR_EXCLUDE_DIST;
+const MISS_ENEMY_AVOID_SHIFT_MAX = 0.16;
+const MISS_TARGET_OFFSET_MAX = 0.30;
+
+/** 死亡時倒れ方向テーブル（従来優先順の北・東・西・南。各方向の単位ベクトルと目標 rotY） */
+const MISS_FALL_DIRS = Object.freeze([
+  Object.freeze({ x: 0, z: -1, rotY: 0 }),
+  Object.freeze({ x: 1, z: 0, rotY: -Math.PI * 0.5 }),
+  Object.freeze({ x: -1, z: 0, rotY: Math.PI * 0.5 }),
+  Object.freeze({ x: 0, z: 1, rotY: Math.PI })
+]);
 
 /* ============================================================================
  * 2. モジュール内部ステート（永続シャッフルバッグ ＋ 一時演出ステート）
@@ -630,6 +646,9 @@ function isCellEmptyForFall(col, row, cols, rows) {
 /**
  * Smart Fall-Direction Solver：被弾位置から後ろ倒れ＆バラバラ（Death）が一切ブロックに隠れない
  * 安全な倒れ方向（北→東/西→南・四方封鎖時のみ天面リフト）と通路内センタリング目標座標を算出する
+ * v2.3 追加：死亡時点で最寄りの生存敵が MISS_ENEMY_AVOID_DIST 以内にいる場合のみ敵回避を適用し、
+ * 敵がいる隣接方向を倒れ先から除外＋残候補では敵と最も反対の方向を優先＋センタリング目標を
+ * 敵と反対方向へ追加シフトする。敵が遠い／いない場合（爆風死を含む）は従来選定と完全一致する
  */
 function resolveSafeDeathFallPose() {
   const cols = stageRuntime.cols || 11;
@@ -645,58 +664,147 @@ function resolveSafeDeathFallPose() {
   const openEast = isCellEmptyForFall(col + 1, row, cols, rows);
   const openWest = isCellEmptyForFall(col - 1, row, cols, rows);
   const openSouth = isCellEmptyForFall(col, row + 1, cols, rows);
+  const openFlags = [openNorth, openEast, openWest, openSouth];
 
-  let fallDirX = 0;
-  let fallDirZ = -1;
-  let targetRotY = 0;
-  let liftOnDeath = false;
-
-  if (openNorth) {
-    // 第1優先：北（-Z）が空いていればカメラ正面顔（rotY = 0）のまま北へ後ろ倒れ＆バラバラ
-    fallDirX = 0;
-    fallDirZ = -1;
-    targetRotY = 0;
-  } else if (openEast || openWest) {
-    // 第2優先：東（+X）または西（-X）の横空き通路へ展開（両方空きなら2マス先まで広い側を優先）
-    let chooseEast = openEast;
-    if (openEast && openWest) {
-      const openEast2 = isCellEmptyForFall(col + 2, row, cols, rows);
-      const openWest2 = isCellEmptyForFall(col - 2, row, cols, rows);
-      if (openEast2 !== openWest2) {
-        chooseEast = openEast2;
-      } else {
-        chooseEast = px <= centerX;
+  // 許可方向集合から従来優先順（北→東/西→南）で1方向を選ぶ内部ヘルパー
+  // 東/西の両方が許可されている場合は従来どおり2マス先の広さ→自機位置の順で決定する
+  // 戻り値は MISS_FALL_DIRS のインデックス（許可方向が1つもなければ -1）
+  const chooseByPriority = (allowN, allowE, allowW, allowS) => {
+    if (allowN) return 0;
+    if (allowE || allowW) {
+      let chooseEast = allowE;
+      if (allowE && allowW) {
+        const openEast2 = isCellEmptyForFall(col + 2, row, cols, rows);
+        const openWest2 = isCellEmptyForFall(col - 2, row, cols, rows);
+        if (openEast2 !== openWest2) {
+          chooseEast = openEast2;
+        } else {
+          chooseEast = px <= centerX;
+        }
       }
+      return chooseEast ? 1 : 2;
     }
-    if (chooseEast) {
-      fallDirX = 1;
-      fallDirZ = 0;
-      targetRotY = -Math.PI * 0.5;
-    } else {
-      fallDirX = -1;
-      fallDirZ = 0;
-      targetRotY = Math.PI * 0.5;
-    }
-  } else if (openSouth) {
-    // 第3優先：南（+Z）空き通路へ倒れ、手前遮蔽ゼロで全パーツ丸見え
-    fallDirX = 0;
-    fallDirZ = 1;
-    targetRotY = Math.PI;
-  } else {
-    // 極限フォールバック（壁通過中に四方すべて壁/レンガ封鎖）：天面リフトで埋もれを完全回避
-    fallDirX = 0;
-    fallDirZ = -1;
-    targetRotY = 0;
+    if (allowS) return 3;
+    return -1;
+  };
+
+  // 従来選定（敵回避なし）。空き方向が1つもなければ四方封鎖フォールバック（北＋天面リフト）
+  let chosenIdx = chooseByPriority(openNorth, openEast, openWest, openSouth);
+  let liftOnDeath = false;
+  if (chosenIdx < 0) {
+    chosenIdx = 0;
     liftOnDeath = true;
   }
+
+  // 敵回避の対象特定：死亡時点で最寄りの生存敵が MISS_ENEMY_AVOID_DIST 以内にいる場合のみ有効
+  // （それ以外は avoidEnemy = null のままとなり、以下の再選定・追加シフトは一切行われない）
+  let avoidEnemy = null;
+  let avoidDist = Infinity;
+  for (let i = 0; i < entities.enemies.length; i++) {
+    const en = entities.enemies[i];
+    if (!en || !en.alive) continue;
+    const edx = safeFinite(en.x, 0) - px;
+    const edz = safeFinite(en.z, 0) - pz;
+    const d = Math.sqrt(edx * edx + edz * edz);
+    if (d < avoidDist) {
+      avoidDist = d;
+      avoidEnemy = en;
+    }
+  }
+  if (!avoidEnemy || avoidDist > MISS_ENEMY_AVOID_DIST) {
+    avoidEnemy = null;
+  }
+
+  // 敵回避が有効で四方封鎖でない場合のみ、倒れ先の再選定とセンタリング追加シフトを行う
+  let avoidShiftX = 0;
+  let avoidShiftZ = 0;
+  if (avoidEnemy && !liftOnDeath) {
+    const ex = safeFinite(avoidEnemy.x, 0);
+    const ez = safeFinite(avoidEnemy.z, 0);
+
+    // 自マス中心から見た敵方向の単位ベクトル（内積評価用）
+    // 敵がマス中心とほぼ重なる場合は自機位置基準のベクトルへフォールバックする
+    let ux = ex - centerX;
+    let uz = ez - centerZ;
+    let ulen = Math.sqrt(ux * ux + uz * uz);
+    if (ulen < 1e-6) {
+      ux = ex - px;
+      uz = ez - pz;
+      ulen = Math.sqrt(ux * ux + uz * uz);
+    }
+    if (ulen >= 1e-6) {
+      ux /= ulen;
+      uz /= ulen;
+    } else {
+      ux = 0;
+      uz = 0;
+    }
+
+    // 敵が隣接マス中心から MISS_ENEMY_DIR_EXCLUDE_DIST 以内にある方向を倒れ先候補から除外する
+    const allowed = [false, false, false, false];
+    let anyAllowed = false;
+    for (let i = 0; i < 4; i++) {
+      if (!openFlags[i]) continue;
+      const adjX = gridToWorldX(col + MISS_FALL_DIRS[i].x, cols);
+      const adjZ = gridToWorldZ(row + MISS_FALL_DIRS[i].z, rows);
+      const ddx = ex - adjX;
+      const ddz = ez - adjZ;
+      if ((ddx * ddx + ddz * ddz) <= MISS_ENEMY_DIR_EXCLUDE_DIST_SQ) continue;
+      allowed[i] = true;
+      anyAllowed = true;
+    }
+
+    if (anyAllowed) {
+      // 残候補の中で敵と最も反対（内積最小）の方向群へ絞り、同点は従来優先順で決める
+      // 残候補がゼロの場合（anyAllowed = false）は従来選定へフォールバックし、壁へは倒れない
+      let bestDot = Infinity;
+      const dots = [0, 0, 0, 0];
+      for (let i = 0; i < 4; i++) {
+        if (!allowed[i]) continue;
+        dots[i] = MISS_FALL_DIRS[i].x * ux + MISS_FALL_DIRS[i].z * uz;
+        if (dots[i] < bestDot) bestDot = dots[i];
+      }
+      const minFlags = [
+        allowed[0] && Math.abs(dots[0] - bestDot) <= 1e-9,
+        allowed[1] && Math.abs(dots[1] - bestDot) <= 1e-9,
+        allowed[2] && Math.abs(dots[2] - bestDot) <= 1e-9,
+        allowed[3] && Math.abs(dots[3] - bestDot) <= 1e-9
+      ];
+      const picked = chooseByPriority(minFlags[0], minFlags[1], minFlags[2], minFlags[3]);
+      if (picked >= 0) chosenIdx = picked;
+    }
+
+    // センタリング追加シフト：敵と反対方向へ、中心間距離に応じて最大 MISS_ENEMY_AVOID_SHIFT_MAX
+    const awayX = centerX - ex;
+    const awayZ = centerZ - ez;
+    const awayLen = Math.sqrt(awayX * awayX + awayZ * awayZ);
+    if (awayLen >= 1e-6) {
+      const extra = MISS_ENEMY_AVOID_SHIFT_MAX * clamp(1 - avoidDist / MISS_ENEMY_AVOID_DIST, 0, 1);
+      avoidShiftX = (awayX / awayLen) * extra;
+      avoidShiftZ = (awayZ / awayLen) * extra;
+    }
+  }
+
+  const fallDirX = MISS_FALL_DIRS[chosenIdx].x;
+  const fallDirZ = MISS_FALL_DIRS[chosenIdx].z;
+  const targetRotY = MISS_FALL_DIRS[chosenIdx].rotY;
 
   let targetX = centerX;
   let targetZ = centerZ;
   if (!liftOnDeath) {
     const frontOpen = isCellEmptyForFall(col - fallDirX, row - fallDirZ, cols, rows);
     const frontShift = frontOpen ? MISS_FRONT_SHIFT_OPEN : MISS_FRONT_SHIFT_WALL;
-    targetX = centerX - fallDirX * frontShift;
-    targetZ = centerZ - fallDirZ * frontShift;
+    targetX = centerX - fallDirX * frontShift + avoidShiftX;
+    targetZ = centerZ - fallDirZ * frontShift + avoidShiftZ;
+    // 目標の自マス中心からの総オフセットを MISS_TARGET_OFFSET_MAX にクランプする
+    const offX = targetX - centerX;
+    const offZ = targetZ - centerZ;
+    const offLen = Math.sqrt(offX * offX + offZ * offZ);
+    if (offLen > MISS_TARGET_OFFSET_MAX) {
+      const scale = MISS_TARGET_OFFSET_MAX / offLen;
+      targetX = centerX + offX * scale;
+      targetZ = centerZ + offZ * scale;
+    }
   }
 
   afterglowAnimState.targetX = targetX;
