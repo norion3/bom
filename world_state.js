@@ -1,13 +1,13 @@
 /**
  * world_state.js
- * @version v2.4 (Item Trap Score Counter, Stage-Start Score Snapshot & Chain Multiplier Comment Fix - Phase F2)
+ * @version v2.5 (Revert B-2 Score Rollback by Design Decision: Score Stays Cumulative)
  * @changes
- *   - 全コード監査（2026-12-21）のバランス是正として、アイテム誤爆トラップ敵の得点封鎖カウンタ stageRuntime.itemBonusScoreCount を追加し、purgeWorldState() / prepareStageState() の既存リセット箇所（doorBonusScoreCount と同一箇所）で 0 初期化
- *   - ミス再挑戦ファーム是正として、prepareStageState() で試行開始時点のスコア（gameState.score / players[0].score）とシークレット取得済みキーのスナップショット（stageRuntime.scoreAtStageStart / playerScoreAtStageStart / secretKeysAtStageStart）を記録し、ミス時に試行開始時点へ巻き戻す rollbackScoreForStageRetry() を追加（盤面・敵が全復活する再挑戦仕様と整合）
- *   - 連鎖倍率のコメントを実テーブル CHAIN_KILL_MULTIPLIERS = [1, 2, 3, 4] に一致させた（従来コメントの x1→x2→x4→x8 は実装と不一致だった。倍率の値そのものは不変）
+ *   - v2.4 で導入した B-2 対策（ミス再挑戦時のスコア＋シークレット取得権の巻き戻し）を全面取り消し。prepareStageState() のスナップショット記録（stageRuntime.scoreAtStageStart / playerScoreAtStageStart / secretKeysAtStageStart）と rollbackScoreForStageRetry() を削除し、ミス再挑戦時のスコア扱いを v2.3 以前どおり「累計のまま維持」に戻した。取り消しの理由はユーザーの設計判断による：「1機でも死ぬとその面のスコアが 0 に戻るのはおかしい。スコアは累計が正しい設計」
+ *   - v2.4 の B-1 対策（アイテム誤爆トラップ敵の得点封鎖カウンタ stageRuntime.itemBonusScoreCount と purgeWorldState() / prepareStageState() での 0 初期化）および B-9 の連鎖倍率コメント一致（実テーブル CHAIN_KILL_MULTIPLIERS = [1, 2, 3, 4]）はそのまま維持し、B-1 の動作は一切変更していない
  *   - 上記およびヘッダー来歴以外の全状態・スコア送信ガード・シークレットSSOT＆無限稼ぎ封鎖・崩壊中レンガ爆風遮蔽配列・1周目1-2面補助アイテム判定・配列インプレース管理・連鎖倍率・デバッグ適用・フローティング予約キューは v2.3 のまま 100% 維持
  *
  * @history
+ *   - v2.4 (Phase F2): アイテム誤爆トラップ敵の得点封鎖カウンタ itemBonusScoreCount の追加、ミス再挑戦時のスコア巻き戻し（B-2）の導入、連鎖倍率コメントの実テーブル一致。B-2 は v2.5 で設計判断により取り消し
  *   - v2.3 (Phase T2): 扉／アイテム誤爆時の爆風クリア待機キュー stageRuntime.pendingTrapSpawns を追加し、purgeWorldState() へインプレース冪等クリアを統合
  *   - v2.2 (Phase B3): 崩壊中ソフトレンガの爆風遮蔽用固定配列 stageRuntime.brickBlastBlockUntil（Float32Array）追加＆冪等クリア、および prepareStageState() における1周目1・2面補助アイテム許可判定（allowEarlySubItem）の generateStageLayout() 連携を実装
  *   - v2.1 (Phase F3): 同一ラン内でのシークレット無限稼ぎを封鎖する gameState.claimedSecretKeys / markCurrentStageSecretClaimed() および単一状態ストア stageRuntime.secret を追加
@@ -286,11 +286,6 @@ export const stageRuntime = {
   doorBonusScoreCount: 0,
   itemBonusScoreCount: 0,
   bonusSpawnTimer: 0,
-
-  /** ミス再挑戦時のスコア巻き戻し用スナップショット（prepareStageState で試行開始時点を記録） */
-  scoreAtStageStart: 0,
-  playerScoreAtStageStart: 0,
-  secretKeysAtStageStart: [],
 
   /** 連鎖・1ヒット保証・個体識別用の単調増加シーケンスID */
   nextChainId: 1,
@@ -601,25 +596,6 @@ export function awardChainKillScore(chainId, basePoints, wx, wy, wz, ownerSlot =
 }
 
 /**
- * ミス再挑戦時のスコア巻き戻し（ソロ専用）
- * - 再挑戦では盤面・敵編成が全復活するため、その試行で得たスコアを試行開始時点へ戻し、
- *   残機を燃料に同一面でスコアを繰り返し稼ぐファームを封鎖する
- * - シークレット取得済みキーも試行開始時点へ戻す（巻き戻しで消えた得点分を再取得可能にし、
- *   claimedSecretKeys の再取得封鎖との不整合＝永久損失を防止）
- */
-export function rollbackScoreForStageRetry() {
-  gameState.score = stageRuntime.scoreAtStageStart;
-  if (players[0]) {
-    players[0].score = stageRuntime.playerScoreAtStageStart;
-  }
-  gameState.claimedSecretKeys.clear();
-  for (let i = 0; i < stageRuntime.secretKeysAtStageStart.length; i++) {
-    gameState.claimedSecretKeys.add(stageRuntime.secretKeysAtStageStart[i]);
-  }
-  gameState.hudDirty = true;
-}
-
-/**
  * 初代ボンバーマン忠実：ミス時に永続3種（火力・爆弾数・スピード）を維持し、一時5種のみをリセット
  * @param {object} [targetPlayer=player]
  */
@@ -803,11 +779,6 @@ export function prepareStageState(options = {}) {
   stageRuntime.doorBonusScoreCount = 0;
   stageRuntime.itemBonusScoreCount = 0;
   stageRuntime.bonusSpawnTimer = 0;
-
-  // ミス再挑戦時の巻き戻し基準：この試行の開始時点スコアとシークレット取得済みキーを記録
-  stageRuntime.scoreAtStageStart = gameState.score;
-  stageRuntime.playerScoreAtStageStart = players[0] ? players[0].score : 0;
-  stageRuntime.secretKeysAtStageStart = Array.from(gameState.claimedSecretKeys);
 
   stageRuntime.grid.fill(CELL_TYPE.EMPTY);
   stageRuntime.grid.set(layout.grid);

@@ -1,11 +1,12 @@
 /**
  * player_ctrl.js
- * @version v2.7 (Rollback Score on Miss Retry to Block Score Farming - Phase F4)
+ * @version v2.8 (Revert B-2 Score Rollback Call by Design Decision: Score Stays Cumulative)
  * @changes
- *   - 全コード監査（2026-12-21）のバランス是正 B-2：ソロのミス（残機あり・同一ステージ再挑戦）時に、world_state.js v2.4 の rollbackScoreForStageRetry() を呼び、その試行で得たスコアとシークレット取得権を試行開始時点へ巻き戻す。再挑戦で盤面・敵が全復活する仕様と整合させ、残機を燃料に同一面でスコアを繰り返し稼ぐファームを封鎖（ゲームオーバー時は巻き戻さず従来どおり最終スコアを送信）
+ *   - v2.7 で導入した B-2 対策の呼び出し（ソロのミス再挑戦時の rollbackScoreForStageRetry()）を取り消し、import からも除去した。ミス再挑戦時のスコア扱いは v2.6 以前どおり「累計のまま維持」に戻る。取り消しの理由はユーザーの設計判断による：「1機でも死ぬとその面のスコアが 0 に戻るのはおかしい。スコアは累計が正しい設計」。巻き戻し本体も world_state.js v2.5 で削除済み
  *   - 上記およびヘッダー来歴以外のローカル自機移動・実速度向き追従（カニ歩き解消）・縦横2音足音・350ms予測同期・アイテム8種・対人自己判定被弾/0.46sゲームオーバー遅延・敗者アイテムドロップ・シークレット進行委譲・扉クリア/ボーナス面/50面ED遷移は v2.6 のまま 100% 維持
  *
  * @history
+ *   - v2.7 (Phase F4): 全コード監査のバランス是正 B-2 として、ソロのミス再挑戦時に rollbackScoreForStageRetry() を呼ぶ巻き戻しを導入。v2.8 で設計判断により取り消し
  *   - v2.6 (Phase K3): bomb_blast_core.js (v1.0) へ爆弾生成・所持数カウント・リモコン FIFO 最古爆弾検索を委譲し、互換再エクスポートを維持。placeBombForActor() の重複検証と不要 import を整理
  *   - v2.5 (Refactor Phase RF10): ソロ通常面限定シークレットボーナス関連ロジックを secret_bonus.js へ委譲し、マルチ空き枠CPUボット制御を multi_match.js 分離用に整理・共通ヘルパー2関数を export 化
  *   - v2.4 (Phase G6): updatePlayer() 内の移動中（actualSpeed > 0.35）の向き更新を実移動方向 Math.atan2(lp.vx, lp.vz) へ追従させ、斜め先行入力による壁沿い滑走時のカニ歩きを完全解消
@@ -64,7 +65,6 @@ import {
   addScore,
   enqueueFloatText,
   resetPlayerTemporaryPowers,
-  rollbackScoreForStageRetry,
   grantStageClearExtraLife
 } from './world_state.js?v=1';
 
@@ -497,8 +497,7 @@ export function hurtPlayer(reason = 'enemy', killerSlot = -1) {
     gameState.afterglowTimer = AFTERGLOW_GAMEOVER_MS * 0.001;
   } else {
     // 残機あり：ミス余韻後に同ステージを再挑戦（盤面再配置・一時5種なし）
-    // 再挑戦では敵が全復活するため、この試行で得たスコアは試行開始時点へ巻き戻す（ファーム封鎖）
-    rollbackScoreForStageRetry();
+    // スコアは累計のまま維持する（設計判断により巻き戻しは行わない）
     gameState.phase = 'miss';
     gameState.isWaitingStart = false;
 
