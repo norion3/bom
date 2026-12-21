@@ -1,13 +1,12 @@
 /**
  * player_ctrl.js
- * @version v2.6 (Delegate Bomb Placement, Count & Remote FIFO Lookup to bomb_blast_core.js SSOT - Phase K3)
+ * @version v2.7 (Rollback Score on Miss Retry to Block Score Farming - Phase F4)
  * @changes
- *   - Phase K1 で新設した bomb_blast_core.js (v1.0) へ爆弾生成・所持数カウント・リモコン FIFO 最古爆弾検索を委譲（countActiveBombsForSlot / findOldestRemoteBombForSlot / createBombEntityAtCell）
- *   - multi_match.js を無修正のまま 100% 互換維持するため、countActiveBombsForSlot の互換再エクスポートを維持
- *   - placeBombForActor() 内の重複していた空きマス検証・爆弾重複確認・acquireBombMesh・passThroughMask 構築および tryRemoteDetonateOldestBomb() の FIFO 探索ループと不要 import（BOMB_EXIT_THRESHOLD / CELL_TYPE / gridIndex / acquireBombMesh / findBombAtCell）をクリーン整理
- *   - 上記 bomb_blast_core.js 委譲およびヘッダー来歴以外のローカル自機移動・実速度向き追従（カニ歩き解消）・縦横2音足音・350ms予測同期・アイテム8種・対人自己判定被弾/0.46sゲームオーバー遅延・敗者アイテムドロップ・シークレット進行委譲・扉クリア/ボーナス面/50面ED遷移は v2.5 のまま 100% 維持
+ *   - 全コード監査（2026-12-21）のバランス是正 B-2：ソロのミス（残機あり・同一ステージ再挑戦）時に、world_state.js v2.4 の rollbackScoreForStageRetry() を呼び、その試行で得たスコアとシークレット取得権を試行開始時点へ巻き戻す。再挑戦で盤面・敵が全復活する仕様と整合させ、残機を燃料に同一面でスコアを繰り返し稼ぐファームを封鎖（ゲームオーバー時は巻き戻さず従来どおり最終スコアを送信）
+ *   - 上記およびヘッダー来歴以外のローカル自機移動・実速度向き追従（カニ歩き解消）・縦横2音足音・350ms予測同期・アイテム8種・対人自己判定被弾/0.46sゲームオーバー遅延・敗者アイテムドロップ・シークレット進行委譲・扉クリア/ボーナス面/50面ED遷移は v2.6 のまま 100% 維持
  *
  * @history
+ *   - v2.6 (Phase K3): bomb_blast_core.js (v1.0) へ爆弾生成・所持数カウント・リモコン FIFO 最古爆弾検索を委譲し、互換再エクスポートを維持。placeBombForActor() の重複検証と不要 import を整理
  *   - v2.5 (Refactor Phase RF10): ソロ通常面限定シークレットボーナス関連ロジックを secret_bonus.js へ委譲し、マルチ空き枠CPUボット制御を multi_match.js 分離用に整理・共通ヘルパー2関数を export 化
  *   - v2.4 (Phase G6): updatePlayer() 内の移動中（actualSpeed > 0.35）の向き更新を実移動方向 Math.atan2(lp.vx, lp.vz) へ追従させ、斜め先行入力による壁沿い滑走時のカニ歩きを完全解消
  *   - v2.3 (Phase F7): 移動方向連動の縦横2音足音 sound.playStep(isVertical)・ゲームオーバー開始遅延 0.26 → 0.46 調整・ソロ通常面限定シークレットボーナス出現ヘルパー trySpawnStageSecret() ＆行動条件追跡（B MARK / GODDESS / FIZZ CAN）＆取得処理を統合
@@ -65,6 +64,7 @@ import {
   addScore,
   enqueueFloatText,
   resetPlayerTemporaryPowers,
+  rollbackScoreForStageRetry,
   grantStageClearExtraLife
 } from './world_state.js?v=1';
 
@@ -497,6 +497,8 @@ export function hurtPlayer(reason = 'enemy', killerSlot = -1) {
     gameState.afterglowTimer = AFTERGLOW_GAMEOVER_MS * 0.001;
   } else {
     // 残機あり：ミス余韻後に同ステージを再挑戦（盤面再配置・一時5種なし）
+    // 再挑戦では敵が全復活するため、この試行で得たスコアは試行開始時点へ巻き戻す（ファーム封鎖）
+    rollbackScoreForStageRetry();
     gameState.phase = 'miss';
     gameState.isWaitingStart = false;
 

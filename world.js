@@ -1,12 +1,14 @@
 /**
  * world.js
- * @version v2.7 (Telephoto Camera Near/Far Depth Precision, Distant Fog & 30u Symmetric Shadow Range - Phase S3)
+ * @version v2.8 (Shared GLTF Geometry Protection, PMREM Exception-Path Dispose & Particle FreeList Guard - Phase F5)
  * @changes
- *   - 望遠箱庭カメラ化（FOV 24° × 仰角 64°・カメラ距離約 54〜64u）に合わせて、initWorld() の camera.near を 0.1 → 2.0（深度分解能を約20倍へ向上し爆風・階段の Z ファイティングを防止）、camera.far を 140 → 220、および初期フォグを THREE.Fog(0x09240b, 36, 86) → THREE.Fog(0x09240b, 110, 190) へ更新し、プレイ盤面の霧かぶり 0% を保証
- *   - 望遠化で上下対称になった可視帯に合わせて SHADOW_RANGE を 28 → 30 へ拡張し、updateShadowCameraFollow() の通常視点注視オフセットを zLook - 2.0 → zLook - 0.6 へ調整（画面上下端の影切れ 0% 保証）
- *   - 上記望遠箱庭カメラ光学整合およびヘッダー来歴以外の全プール管理・4色ロボ構築・地形 InstancedMesh・エンティティスポナー・WebGL非破壊復帰・world_fx.js 委譲＆互換再エクスポートは v2.6 のまま 100% 維持
+ *   - 全コード監査（2026-12-21）のメモリ是正 L4：setupCharactersFromGltf() で、cachedGltf と共有される GLTF 由来ジオメトリを sharedGeometriesSet へ登録してからスロット再構築を行うよう変更。従来は未登録のため disposeHierarchy(pg) が共有ジオメトリまで dispose し、再セットアップ時の再アップロード churn が生じていた（登録のみで破棄対象の実質変更なし）
+ *   - 同 L5：buildSceneEnvironment() の例外経路で、生成済み PMREMGenerator / RoomEnvironment が dispose されないまま握り潰されていた問題を修正。所有権が world3D へ移った／破棄済みのものは対象外とし、未移転分のみ catch で dispose する
+ *   - 同 L6：updateParticles() の寿命切れ返却に、releaseBombMesh() / releaseBlastMesh() と同型の二重返却ガード（particleFreeList.includes）を追加し、プール整合性を統一（通常経路の挙動は不変）
+ *   - 上記およびヘッダー来歴以外の全プール管理・4色ロボ構築・地形 InstancedMesh・エンティティスポナー・WebGL非破壊復帰・world_fx.js 委譲＆互換再エクスポートは v2.7 のまま 100% 維持
  *
  * @history
+ *   - v2.7 (Phase S3): 望遠箱庭カメラ化に合わせて camera.near 0.1 → 2.0 / far 140 → 220 / フォグ 110〜190 へ更新し、SHADOW_RANGE を 28 → 30 へ拡張、通常視点注視オフセットを zLook - 0.6 へ調整
  *   - v2.6 (Refactor Phase RF8): actor_meshes.js へ敵・ロボ系インポートを切替、world_fx.js へ短期演出・サドンデス・シークレット3D・マルチ敗者ドロップ・updateStageVisuals() を委譲＆互換再エクスポート維持、モジュール読込時 bindWorldFxContext() および復帰時 restoreSecretBonusAfterContextRestore() を接続
  *   - v2.5 (Phase G2): buildStageWorld() / revealDoorVisual() の applyDoorVisualState() へ immediate = true を指定し、updateStageVisuals() を案B2奥側ヒンジ滑らか開閉アニメ（約0.22s・再封印時自動閉鎖）＆開錠時地下階段暖色ブレスへ刷新
  *   - v2.4 (Phase F6): updateShadowCameraFollow() の通常視点カメラ注視点基準／演出ズーム自機基準の自動切替（11x35 影切れ 0% 保証）、敵やられ2拍子演出（0.14s ギョッと膨張＆震え → 0.24s 跳ねスピン消滅）、およびシークレットボーナス3Dビジュアル管理（スポーン・消去・ボビング＆スパークル・clearStageWorld / rebuildStageAfterContextRestore 整合）を実装
@@ -56,6 +58,7 @@ import {
 import {
   THREE,
   markSharedTexturesForRestore,
+  sharedGeometriesSet,
   getSharedBoxGeo,
   getSharedStandardMat,
   getSharedBasicMat,
@@ -427,7 +430,10 @@ export function updateParticles(dt) {
     if (p.life <= 0) {
       if (p.mesh) {
         p.mesh.visible = false;
-        particleFreeList.push(p.mesh);
+        // 二重返却ガード（releaseBombMesh / releaseBlastMesh と同型：同一メッシュの重複貸出を防止）
+        if (!particleFreeList.includes(p.mesh)) {
+          particleFreeList.push(p.mesh);
+        }
       }
       swapRemoveAt(entities.particles, i);
       continue;
@@ -456,6 +462,8 @@ export function updateParticles(dt) {
  */
 function buildSceneEnvironment() {
   if (!world3D.renderer || !world3D.scene) return;
+  let pmrem = null;
+  let roomEnv = null;
   try {
     if (world3D.envRenderTarget) {
       world3D.envRenderTarget.dispose();
@@ -469,15 +477,26 @@ function buildSceneEnvironment() {
       world3D.pmremGenerator.dispose();
       world3D.pmremGenerator = null;
     }
-    const pmrem = new THREE.PMREMGenerator(world3D.renderer);
-    const roomEnv = new RoomEnvironment();
+    pmrem = new THREE.PMREMGenerator(world3D.renderer);
+    roomEnv = new RoomEnvironment();
     const rt = pmrem.fromScene(roomEnv, 0.04);
     world3D.pmremGenerator = pmrem;
+    pmrem = null;
     world3D.envRenderTarget = rt;
     world3D.envTexture = rt.texture;
     world3D.scene.environment = rt.texture;
     roomEnv.dispose();
+    roomEnv = null;
   } catch (err) {
+    // 例外経路：所有権が world3D へ移っていない生成物のみ dispose してリークを防止
+    if (pmrem) {
+      try { pmrem.dispose(); } catch (_e) {}
+      pmrem = null;
+    }
+    if (roomEnv) {
+      try { roomEnv.dispose(); } catch (_e) {}
+      roomEnv = null;
+    }
     console.warn('[World] RoomEnvironment skipped:', err);
   }
 }
@@ -676,6 +695,16 @@ export function renderScene() {
  */
 export function setupCharactersFromGltf(gltf) {
   world3D.cachedGltf = gltf || null;
+
+  // GLTF 由来ジオメトリは cachedGltf と共有されるため共有集合へ登録し、
+  // 後段の disposeHierarchy(pg) による過剰 dispose（再セットアップ時の再アップロード churn）を防止
+  if (gltf && gltf.scene) {
+    gltf.scene.traverse((obj) => {
+      if (obj.geometry) {
+        sharedGeometriesSet.add(obj.geometry);
+      }
+    });
+  }
 
   // Root_Scene の 0.35 焼き込みスケールを (1, 1, 1) へ1回正規化
   if (gltf && gltf.scene) {

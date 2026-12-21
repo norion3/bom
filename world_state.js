@@ -1,12 +1,14 @@
 /**
  * world_state.js
- * @version v2.3 (Pending Door/Item Trap Enemy Spawn Queue & Idempotent Purge - Phase T2)
+ * @version v2.4 (Item Trap Score Counter, Stage-Start Score Snapshot & Chain Multiplier Comment Fix - Phase F2)
  * @changes
- *   - 扉／アイテム誤爆時の爆風クリア待機および順次ポップアップ出現を管理する単一状態キュー stageRuntime.pendingTrapSpawns = []（インプレース更新・再代入禁止）を追加
- *   - purgeWorldState() へ stageRuntime.pendingTrapSpawns.length = 0 のインプレース冪等クリアを統合し、ステージ遷移・リトライ・ミス再挑戦時の残留キューを完全防止
- *   - 上記 pendingTrapSpawns 追加およびヘッダー来歴以外の全状態・スコア送信ガード・シークレットSSOT＆無限稼ぎ封鎖・崩壊中レンガ爆風遮蔽配列・1周目1-2面補助アイテム判定・配列インプレース管理・連鎖倍率・デバッグ適用・フローティング予約キューは v2.2 のまま 100% 維持
+ *   - 全コード監査（2026-12-21）のバランス是正として、アイテム誤爆トラップ敵の得点封鎖カウンタ stageRuntime.itemBonusScoreCount を追加し、purgeWorldState() / prepareStageState() の既存リセット箇所（doorBonusScoreCount と同一箇所）で 0 初期化
+ *   - ミス再挑戦ファーム是正として、prepareStageState() で試行開始時点のスコア（gameState.score / players[0].score）とシークレット取得済みキーのスナップショット（stageRuntime.scoreAtStageStart / playerScoreAtStageStart / secretKeysAtStageStart）を記録し、ミス時に試行開始時点へ巻き戻す rollbackScoreForStageRetry() を追加（盤面・敵が全復活する再挑戦仕様と整合）
+ *   - 連鎖倍率のコメントを実テーブル CHAIN_KILL_MULTIPLIERS = [1, 2, 3, 4] に一致させた（従来コメントの x1→x2→x4→x8 は実装と不一致だった。倍率の値そのものは不変）
+ *   - 上記およびヘッダー来歴以外の全状態・スコア送信ガード・シークレットSSOT＆無限稼ぎ封鎖・崩壊中レンガ爆風遮蔽配列・1周目1-2面補助アイテム判定・配列インプレース管理・連鎖倍率・デバッグ適用・フローティング予約キューは v2.3 のまま 100% 維持
  *
  * @history
+ *   - v2.3 (Phase T2): 扉／アイテム誤爆時の爆風クリア待機キュー stageRuntime.pendingTrapSpawns を追加し、purgeWorldState() へインプレース冪等クリアを統合
  *   - v2.2 (Phase B3): 崩壊中ソフトレンガの爆風遮蔽用固定配列 stageRuntime.brickBlastBlockUntil（Float32Array）追加＆冪等クリア、および prepareStageState() における1周目1・2面補助アイテム許可判定（allowEarlySubItem）の generateStageLayout() 連携を実装
  *   - v2.1 (Phase F3): 同一ラン内でのシークレット無限稼ぎを封鎖する gameState.claimedSecretKeys / markCurrentStageSecretClaimed() および単一状態ストア stageRuntime.secret を追加
  *   - v2.0 (Phase 3): 縦型スクロールボンバーマン単一状態ストア（4スロットプレイヤー・全50面＆ボーナス面ランタイム・事前確保 Uint8Array 盤面・初代永続3種/一時5種・連鎖倍率x1〜x8・ソロ＆非デバッグ限定GRAVITY公式スコア確定瞬間1回送信・3パスDOMフローティング予約キュー・デバッグ装備適用）を実装
@@ -278,11 +280,17 @@ export const stageRuntime = {
     killsWithoutBrickBreak: 0
   },
 
-  /** ノーダメージ判定・初手猶予・扉誤爆敵スコア上限カウンタ */
+  /** ノーダメージ判定・初手猶予・扉／アイテム誤爆敵スコア上限カウンタ */
   tookDamageInStage: false,
   readyGraceTimer: 0,
   doorBonusScoreCount: 0,
+  itemBonusScoreCount: 0,
   bonusSpawnTimer: 0,
+
+  /** ミス再挑戦時のスコア巻き戻し用スナップショット（prepareStageState で試行開始時点を記録） */
+  scoreAtStageStart: 0,
+  playerScoreAtStageStart: 0,
+  secretKeysAtStageStart: [],
 
   /** 連鎖・1ヒット保証・個体識別用の単調増加シーケンスID */
   nextChainId: 1,
@@ -291,7 +299,7 @@ export const stageRuntime = {
   nextEnemyId: 1,
   nextItemId: 1,
 
-  /** 同一 chainId における同時撃破カウント管理（x1→x2→x4→x8） */
+  /** 同一 chainId における同時撃破カウント管理（x1→x2→x3→x4） */
   chainKillCounts: new Map()
 };
 
@@ -555,7 +563,7 @@ export function addScore(points, wx, wy, wz, label, tone = 'amber', ownerSlot = 
 }
 
 /**
- * 同一 chainId（同時爆破・誘爆連鎖）の敵撃破スコアを初代準拠倍率（x1 → x2 → x4 → x8）で加算
+ * 同一 chainId（同時爆破・誘爆連鎖）の敵撃破スコアを倍率テーブル CHAIN_KILL_MULTIPLIERS（x1 → x2 → x3 → x4）で加算
  * @param {number} chainId 連鎖グループID
  * @param {number} basePoints 敵の基本得点
  * @param {number} wx ワールドX
@@ -590,6 +598,25 @@ export function awardChainKillScore(chainId, basePoints, wx, wy, wz, ownerSlot =
   }
 
   return { points: finalPoints, mult, killIndex };
+}
+
+/**
+ * ミス再挑戦時のスコア巻き戻し（ソロ専用）
+ * - 再挑戦では盤面・敵編成が全復活するため、その試行で得たスコアを試行開始時点へ戻し、
+ *   残機を燃料に同一面でスコアを繰り返し稼ぐファームを封鎖する
+ * - シークレット取得済みキーも試行開始時点へ戻す（巻き戻しで消えた得点分を再取得可能にし、
+ *   claimedSecretKeys の再取得封鎖との不整合＝永久損失を防止）
+ */
+export function rollbackScoreForStageRetry() {
+  gameState.score = stageRuntime.scoreAtStageStart;
+  if (players[0]) {
+    players[0].score = stageRuntime.playerScoreAtStageStart;
+  }
+  gameState.claimedSecretKeys.clear();
+  for (let i = 0; i < stageRuntime.secretKeysAtStageStart.length; i++) {
+    gameState.claimedSecretKeys.add(stageRuntime.secretKeysAtStageStart[i]);
+  }
+  gameState.hudDirty = true;
 }
 
 /**
@@ -685,6 +712,7 @@ export function purgeWorldState() {
 
   stageRuntime.readyGraceTimer = 0;
   stageRuntime.doorBonusScoreCount = 0;
+  stageRuntime.itemBonusScoreCount = 0;
   stageRuntime.bonusSpawnTimer = 0;
   stageRuntime.chainKillCounts.clear();
   stageRuntime.brickBlastBlockUntil.fill(0);
@@ -773,7 +801,13 @@ export function prepareStageState(options = {}) {
   stageRuntime.tookDamageInStage = false;
   stageRuntime.readyGraceTimer = (targetPhase === 'playing') ? STAGE_READY_GRACE_SEC : 0;
   stageRuntime.doorBonusScoreCount = 0;
+  stageRuntime.itemBonusScoreCount = 0;
   stageRuntime.bonusSpawnTimer = 0;
+
+  // ミス再挑戦時の巻き戻し基準：この試行の開始時点スコアとシークレット取得済みキーを記録
+  stageRuntime.scoreAtStageStart = gameState.score;
+  stageRuntime.playerScoreAtStageStart = players[0] ? players[0].score : 0;
+  stageRuntime.secretKeysAtStageStart = Array.from(gameState.claimedSecretKeys);
 
   stageRuntime.grid.fill(CELL_TYPE.EMPTY);
   stageRuntime.grid.set(layout.grid);

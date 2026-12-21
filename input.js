@@ -1,13 +1,12 @@
 /**
  * input.js
- * @version v2.3 (Pure 4-Way Cross Digital Joystick, ±6-Deg Hysteresis, 32px Soft-Follow Anchor & Soft-Cross Knob Guide - Phase J2)
+ * @version v2.4 (Session-Union Anchor Clamp Bounds to Remove Edge-Start Anchor Jump - Phase F7)
  * @changes
- *   - 仮想ジョイスティックの出力をアナログ／斜め副軸ありから、ボンバーマン専用の厳密4方向（純十字デジタル：±1, 0 / 0, ±1 の1軸100%フルスピード固定・デッドゾーン 9.0px）へ量子化し、斜め入力時の意図しない副軸暴発やアナログ減速を物理 0% 化
- *   - 45° 境界の角度ヒステリシス ±6°（継続維持角 51° / 切替 39°・180° 逆方向は遊び 0° で即時反転）と、画面端はみ出し防止セーフクランプ付きソフト追従アンカー（32.0px）を導入し、長距離ドラッグ直後の指を離さない90°切り返し応答性を大幅向上
- *   - ジョグノブの視覚表示へソフト十字ガイド（確定主軸 100% / 副軸 35% ソフト減衰）を適用し、外周4方向ドットの確定1方向点灯と完全同期
- *   - 上記仮想ジョグ純十字化およびヘッダー来歴以外の UI 除外・ゼロリフロー GPU translate3d・A/B ボタン独立3指追跡・幽霊タッチ自己修復・PC キーボード操作（斜め同時押し互換維持）・iOS ジェスチャー遮断・中断安全キャンセルは v2.2 のまま 100% 維持
+ *   - 全コード監査（2026-12-21）の操作性是正 I4：ソフト追従アンカーのクランプ範囲を「標準範囲 ∪ セッション開始位置」へ拡張。従来は画面端近く（上端ガード直下など）で開始したタッチで、変位が追従半径 32px を超えた最初の touchmove でアンカーが最大約42px跳躍し、意図しない方向入力が混入しうた。beginJogAt() で開始位置（jogStartX / jogStartY）を記録し、クランプの下限・上限へ開始位置を含めることで跳躍を根絶。開始位置が標準範囲内のセッションではクランプ範囲は従来と完全一致し、追従・量子化・ヒステリシスの挙動は一切不変
+ *   - 上記およびヘッダー来歴以外の UI 除外・ゼロリフロー GPU translate3d・A/B ボタン独立3指追跡・幽霊タッチ自己修復・PC キーボード操作（斜め同時押し互換維持）・iOS ジェスチャー遮断・中断安全キャンセルは v2.3 のまま 100% 維持
  *
  * @history
+ *   - v2.3 (Phase J2): 仮想ジョイスティック出力を純十字4方向デジタル（デッドゾーン 9.0px）へ量子化し、45°境界 ±6° ヒステリシス・32px ソフト追従アンカー・ソフト十字ガイドノブを導入
  *   - v2.2 (Phase G4): ワイド ±26° 純4方向セクター・±6° ヒステリシス斜めコーナー予約・主軸ドットフィードバックを実装
  *   - v2.1 (Phase V9): 固定 #jog-zone 依存を撤廃し、画面全域フリー位置フローティング仮想ジョイスティック（動的アンカー 26px 追従・UI除外・GPU translate3d ゼロリフロー）へ刷新
  *   - v2.0 (Phase 18): 縦型スクロールボンバーマン用 固定中心ソフト追従ジョグ（±12px）・爆弾A/リモコンB独立マルチタッチ・PCキーボード入力・テキスト入力非干渉＆デバッグ展開遮断・resetInputState() を実装
@@ -68,6 +67,9 @@ let remoteMouseActive = false;
 /** フローティングジョグの動的アンカー中心座標（CSS px）・現在純十字出力・ヒステリシス主軸保持 */
 let jogAnchorX = 0;
 let jogAnchorY = 0;
+/** 現タッチセッションのアンカー開始位置（画面端開始時のクランプ跳躍防止用・beginJogAt で記録し cancelJog で破棄） */
+let jogStartX = NaN;
+let jogStartY = NaN;
 let jogMoveX = 0;
 let jogMoveY = 0;
 /** 現在ロックされている主軸（'x' | 'y' | null：45°境界 ±6° ヒステリシス用・180°反転には遊び 0°） */
@@ -257,8 +259,14 @@ function updateJogFromClientPoint(clientX, clientY) {
     const padX = Math.min(jogMetricsCache.halfBase, vw * 0.4);
     const padY = Math.min(jogMetricsCache.halfBase, Math.max(0, (vh - topGuardY) * 0.4));
 
-    jogAnchorX = clamp(jogAnchorX + dx * invDistShift * excess, padX, Math.max(padX, vw - padX));
-    jogAnchorY = clamp(jogAnchorY + dy * invDistShift * excess, topGuardY + padY, Math.max(topGuardY + padY, vh - padY));
+    // クランプ範囲は標準範囲とセッション開始位置の和集合（画面端で開始したタッチでも
+    // アンカーが跳躍せず、開始位置＝原点のまま追従を開始できる。開始位置が標準範囲内なら従来と完全一致）
+    const boundMinX = Number.isFinite(jogStartX) ? Math.min(padX, jogStartX) : padX;
+    const boundMaxX = Number.isFinite(jogStartX) ? Math.max(vw - padX, jogStartX) : Math.max(padX, vw - padX);
+    const boundMinY = Number.isFinite(jogStartY) ? Math.min(topGuardY + padY, jogStartY) : topGuardY + padY;
+    const boundMaxY = Number.isFinite(jogStartY) ? Math.max(vh - padY, jogStartY) : Math.max(topGuardY + padY, vh - padY);
+    jogAnchorX = clamp(jogAnchorX + dx * invDistShift * excess, boundMinX, Math.max(boundMinX, boundMaxX));
+    jogAnchorY = clamp(jogAnchorY + dy * invDistShift * excess, boundMinY, Math.max(boundMinY, boundMaxY));
 
     dx = safeClientX - jogAnchorX;
     dy = safeClientY - jogAnchorY;
@@ -335,6 +343,8 @@ function beginJogAt(clientX, clientY) {
   }
   jogAnchorX = safeFinite(clientX, 0);
   jogAnchorY = safeFinite(clientY, 0);
+  jogStartX = jogAnchorX;
+  jogStartY = jogAnchorY;
   jogPrimaryAxis = null;
   jogMoveX = 0;
   jogMoveY = 0;
@@ -355,6 +365,8 @@ function beginJogAt(clientX, clientY) {
 function cancelJog() {
   jogTouchId = null;
   jogMouseActive = false;
+  jogStartX = NaN;
+  jogStartY = NaN;
   jogPrimaryAxis = null;
   jogMoveX = 0;
   jogMoveY = 0;
