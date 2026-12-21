@@ -1,11 +1,13 @@
 /**
  * constants.js
- * @version v2.9 (High-Contrast 4-Color Robot Palette YELLOW / CYAN / PINK / PURPLE Replacing LIME - Phase C10)
+ * @version v2.10 (Trap Spawn Count Split: Door 3 / Item 2 for Solo Balance Ease - Phase E2)
  * @changes
- *   - 緑床との同化および YELLOW との色相近接（33°）による視認性低下を解消するため、ROBOT_COLORS の4色パレットを推奨案1（YELLOW / CYAN / PINK / PURPLE・最小色相差 67°）の高彩度カラーへ更新（3D装甲・カスタムUI・待機室・リザルト・弾幕バッジへ SSOT 自動連動）
- *   - 上記 ROBOT_COLORS 更新およびヘッダー来歴以外の全定数・扉/アイテムトラップ4体＆0.22s/0.38s定数・誘爆ディレイ 0.09s・崩壊中レンガ遮蔽 0.24s・GRAVITYスコアテーブル・formatScore()・グリッド寸法・望遠箱庭カメラ定数・ロボットスケール・プール上限・環境判定・安全ユーティリティは v2.8 のまま 100% 維持
+ *   - ソロバランス優しめ調整（Phase E2）として、扉／アイテム誤爆トラップの出現数を単一定数 DOOR_BLAST_SPAWN_COUNT = 4 から分離：扉側 DOOR_BLAST_SPAWN_COUNT を 4 → 3 へ削減し、アイテム側の新定数 ITEM_BLAST_SPAWN_COUNT = 2 を追加（出現間隔 0.22s・ポップアップ猶予 0.38s・クールダウン 3.0s・得点上限 8体は不変）
+ *   - 制限時間 STAGE_TIME_LIMIT_SEC = 200 は全50面一律のまま変更なし（区間別化は行わない）
+ *   - 上記トラップ出現数およびヘッダー来歴以外の全定数・ROBOT_COLORS 4色パレット・誘爆ディレイ 0.09s・崩壊中レンガ遮蔽 0.24s・GRAVITYスコアテーブル・formatScore()・グリッド寸法・望遠箱庭カメラ定数・ロボットスケール・プール上限・環境判定・安全ユーティリティは v2.9 のまま 100% 維持
  *
  * @history
+ *   - v2.9 (Phase C10): 緑床との同化および YELLOW との色相近接（33°）による視認性低下を解消するため、ROBOT_COLORS の4色パレットを推奨案1（YELLOW / CYAN / PINK / PURPLE・最小色相差 67°）の高彩度カラーへ更新（3D装甲・カスタムUI・待機室・リザルト・弾幕バッジへ SSOT 自動連動）
  *   - v2.8 (Phase T1): 縦長盤面向けに DOOR_BLAST_SPAWN_COUNT を 8 → 4、DOOR_BONUS_ENEMY_SCORE_CAP を 10 → 8 へ更新し、TRAP_SPAWN_INTERVAL_SEC = 0.22 / TRAP_ENEMY_SPAWN_GRACE_SEC = 0.38 を追加
  *   - v2.7 (Phase B1): BOMB_CHAIN_DELAY_SEC を 0.05 → 0.09 へ更新し、崩壊中ソフトレンガの誘爆貫通遮蔽時間定数 BRICK_BLAST_BLOCK_SEC = 0.24 を追加
  *   - v2.6 (Phase N1): GRAVITYランキング向け新スコアバランス定数（敵8種 100〜1000・連鎖倍率 [1,2,3,4]・アイテム 300・クリア/タイム/ノーダメ/50面・シークレット 500〜3000）へ更新し、formatScore() を 9,999,999 まで K なしフル生数字表示へ変更
@@ -186,9 +188,10 @@ export const BRICK_BLAST_BLOCK_SEC = 0.24;
 /** 掘り出し直後のアイテム・扉が同連鎖0.05s誘爆で誤爆されないための保護時間（秒） */
 export const REVEAL_PROTECT_SEC = 0.55;
 
-/** 扉誤爆時の敵出現クールダウン（秒）・縦長盤面最適出現数（4体）・遅延稼ぎ封鎖上限（誤爆2回×4体=8体）・順次出現＆ポップアップ猶予 */
+/** 扉／アイテム誤爆時の敵出現クールダウン（秒）・出現数（扉 3体／アイテム 2体・v2.10 で分離）・扉誤爆敵の得点封鎖上限（8体）・順次出現＆ポップアップ猶予 */
 export const DOOR_BLAST_COOLDOWN_SEC = 3.0;
-export const DOOR_BLAST_SPAWN_COUNT = 4;
+export const DOOR_BLAST_SPAWN_COUNT = 3;
+export const ITEM_BLAST_SPAWN_COUNT = 2;
 export const DOOR_BONUS_ENEMY_SCORE_CAP = 8;
 export const TRAP_SPAWN_INTERVAL_SEC = 0.22;
 export const TRAP_ENEMY_SPAWN_GRACE_SEC = 0.38;

@@ -1,14 +1,13 @@
 /**
  * entity.js
- * @version v3.1 (Delegate Cross-Blast, Brick Destruction & Blast Visuals to bomb_blast_core.js SSOT with Unified killEnemyByBlast & Post-Blast WALLPASS Hit - Phase K4)
+ * @version v3.2 (Item Trap Easing: Item Survives Blast & Spawn Count Split Door 3 / Item 2 - Phase E3)
  * @changes
- *   - Phase K1 で新設した bomb_blast_core.js (v1.0) から executeCrossBlast / animateBlastMesh / updateBlastsVisualOnly をインポートし、main.js 無修正互換維持のため updateBlastsVisualOnly を再エクスポート
- *   - 敵爆風撃破の二重実装を解消する単一ヘルパー killEnemyByBlast() を抽出し、通常爆風ヒット（updateBlasts）と破壊レンガ内部の壁通過敵撃破（detonateBomb の onBrickBroken フック）の両方から共通利用
- *   - detonateBomb() の十字爆風展開＆レンガ破壊処理を executeCrossBlast() へ委譲（レンガ破壊マスは実体爆風なし・レンガ裏の敵/自機同時撃破バグを根治）し、破壊レンガ内部の WALLPASS 自機/CPU被弾はビットマスクへ遅延記録して全4方向完遂後に発火することで途中フェーズ遷移による倒れ方向＆盤面不整合を物理遮断
- *   - bomb_blast_core.js へ移設済みの animateBlastMesh() / updateBlastsVisualOnly() 本体・BLAST_DIST_DELAY_SEC および不要 import（TILE_SIZE / BOMB_FUSE_SEC / BLAST_DURATION_SEC / BRICK_BLAST_BLOCK_SEC / acquireBlastMesh / revealItemVisual / computeCrossBlastCells）をクリーン整理
- *   - 上記 bomb_blast_core.js 委譲およびヘッダー来歴以外の爆風クリア待機トラップキュー・0.38s ポップアップ猶予・開錠扉即時再封印・敵8種AI・直前爆弾すり抜け防止・0.56u接触＆爆弾シールド・ソロ制限時間＆ポンタン襲来・ボーナス面30秒進行・デバッグ検証ヘルパー3種は v3.0 のまま 100% 維持
+ *   - ソロバランス優しめ調整（Phase E3）として、ソロのアイテム誤爆トラップを緩和：露出アイテムに爆風が当たってもアイテムを消滅させずその場に残し（取得可能なまま）、出現する対応敵を ITEM_BLAST_SPAWN_COUNT = 2 へ削減。同一アイテムの再誤爆連続発動は、発動時に revealProtectUntil へ扉と同値のクールダウン（DOOR_BLAST_COOLDOWN_SEC = 3.0s）を書き戻して防止
+ *   - 扉誤爆トラップは DOOR_BLAST_SPAWN_COUNT = 3（constants.js v2.10 で 4 → 3）を参照する既存コードのまま出現数のみ連動（再封印・クールダウン・得点上限は不変）
+ *   - マルチのアイテム誤爆は従来どおり消滅（トラップ出現なし）で 100% 無変更。上記以外の爆風クリア待機トラップキュー・0.38s ポップアップ猶予・開錠扉即時再封印・敵8種AI・直前爆弾すり抜け防止・0.56u接触＆爆弾シールド・ソロ制限時間＆ポンタン襲来・ボーナス面30秒進行・デバッグ検証ヘルパー3種は v3.1 のまま 100% 維持
  *
  * @history
+ *   - v3.1 (Phase K4): Phase K1 で新設した bomb_blast_core.js (v1.0) から executeCrossBlast / animateBlastMesh / updateBlastsVisualOnly をインポートし、main.js 無修正互換維持のため updateBlastsVisualOnly を再エクスポート。敵爆風撃破の二重実装を解消する単一ヘルパー killEnemyByBlast() を抽出し、通常爆風ヒット（updateBlasts）と破壊レンガ内部の壁通過敵撃破（detonateBomb の onBrickBroken フック）の両方から共通利用。detonateBomb() の十字爆風展開＆レンガ破壊処理を executeCrossBlast() へ委譲（レンガ破壊マスは実体爆風なし・レンガ裏の敵/自機同時撃破バグを根治）し、破壊レンガ内部の WALLPASS 自機/CPU被弾はビットマスクへ遅延記録して全4方向完遂後に発火することで途中フェーズ遷移による倒れ方向＆盤面不整合を物理遮断。bomb_blast_core.js へ移設済みの animateBlastMesh() / updateBlastsVisualOnly() 本体・BLAST_DIST_DELAY_SEC および不要 import（TILE_SIZE / BOMB_FUSE_SEC / BLAST_DURATION_SEC / BRICK_BLAST_BLOCK_SEC / acquireBlastMesh / revealItemVisual / computeCrossBlastCells）をクリーン整理し、それ以外の爆風クリア待機トラップキュー・0.38s ポップアップ猶予・開錠扉即時再封印・敵8種AI・直前爆弾すり抜け防止・0.56u接触＆爆弾シールド・ソロ制限時間＆ポンタン襲来・ボーナス面30秒進行・デバッグ検証ヘルパー3種は v3.0 のまま 100% 維持
  *   - v3.0 (Phase T3): 扉／アイテム誤爆トラップを爆風クリア待機キュー＆中心順次ポップアップ（0.22s間隔・空き方向ラウンドロビン・0.38s移動/接触/爆風無敵猶予・開錠扉0.000s即時再封印）へ刷新
  *   - v2.9 (Phase B5): constants.js (v2.7) の BRICK_BLAST_BLOCK_SEC をインポートし、detonateBomb() でソフトレンガ破壊瞬間に stageRuntime.brickBlastBlockUntil[idx] = simNow + BRICK_BLAST_BLOCK_SEC を記録して崩壊中レンガ誘爆貫通を物理遮断
  *   - v2.8 (Phase N5): 敵移動の forwardOffset ガード＆滑らか反転押し戻し・0.56u接触＆別セル爆弾シールド保護・敵撃破時過剰粒子削減＆colorHex委譲・自然等速爆風 updateBlastsVisualOnly(dt) 追加を実装
@@ -35,6 +34,7 @@ import {
   REVEAL_PROTECT_SEC,
   DOOR_BLAST_COOLDOWN_SEC,
   DOOR_BLAST_SPAWN_COUNT,
+  ITEM_BLAST_SPAWN_COUNT,
   DOOR_BONUS_ENEMY_SCORE_CAP,
   TRAP_SPAWN_INTERVAL_SEC,
   TRAP_ENEMY_SPAWN_GRACE_SEC,
@@ -680,25 +680,33 @@ function detonateBomb(bomb, isMulti) {
           const it = entities.items[k];
           if (!it || !it.revealed || it.collected || it.destroyed) continue;
           if (it.col === c && it.row === r && simNow >= it.revealProtectUntil) {
-            it.destroyed = true;
-            if (it.mesh) {
-              removeEntityMesh(it.mesh);
-              it.mesh = null;
-            }
-            sound.playItemBlast();
-            spawnParticles(wx, 0.50, wz, 0xf43f5e, 14, 5.2);
             if (!isMulti) {
-              // ソロ：アイテム消滅＋爆風クリア後に跡地中心から4体順次ポップアップ出現
+              // ソロ（v3.2 緩和）：アイテムは消滅させずその場に残し（取得可能なまま）、
+              // 爆風クリア後に跡地中心から2体順次ポップアップ出現。
+              // 同一アイテムの再誤爆連続発動は、扉と同値のクールダウン（3.0s）を
+              // revealProtectUntil へ書き戻して防止する
+              it.revealProtectUntil = simNow + DOOR_BLAST_COOLDOWN_SEC;
+              sound.playItemBlast();
+              spawnParticles(wx, 0.50, wz, 0xf43f5e, 14, 5.2);
               const itemMeta = ITEM_META[it.type];
               const penaltyEnemy = (itemMeta && itemMeta.blastEnemy) ? itemMeta.blastEnemy : ENEMY_TYPES.BALLOM;
               triggerHazardReaction('surprised');
-              enqueueFloatText(wx, 1.30, wz, `ITEM TRAP! x${DOOR_BLAST_SPAWN_COUNT}`, 'rose');
-              enqueueTrapEnemyWave(penaltyEnemy, c, r, DOOR_BLAST_SPAWN_COUNT, false);
+              enqueueFloatText(wx, 1.30, wz, `ITEM TRAP! x${ITEM_BLAST_SPAWN_COUNT}`, 'rose');
+              enqueueTrapEnemyWave(penaltyEnemy, c, r, ITEM_BLAST_SPAWN_COUNT, false);
+            } else {
+              // マルチ：従来どおりアイテム消滅（トラップ出現なし・100%無変更）
+              it.destroyed = true;
+              if (it.mesh) {
+                removeEntityMesh(it.mesh);
+                it.mesh = null;
+              }
+              sound.playItemBlast();
+              spawnParticles(wx, 0.50, wz, 0xf43f5e, 14, 5.2);
             }
           }
         }
 
-        // 3) すでに露出済みの出口扉への爆風誤爆（ソロ通常面のみ：爆風クリア後に扉中心から4体順次ポップアップ出現・クールダウン3.0s付き）
+        // 3) すでに露出済みの出口扉への爆風誤爆（ソロ通常面のみ：爆風クリア後に扉中心から DOOR_BLAST_SPAWN_COUNT 体順次ポップアップ出現・クールダウン3.0s付き）
         const door = stageRuntime.door;
         if (
           !isMulti &&

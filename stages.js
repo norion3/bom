@@ -1,11 +1,14 @@
 /**
  * stages.js
- * @version v2.6 (Optional allowEarlySubItem Guard for Loop 1 Stage 1-2 Secondary Item - Phase B2)
+ * @version v2.7 (Solo Balance Ease: Near-Item Placement Stages 1-10 / Growth Item Rebalance / Roster Smoothing 4,5,14 - Phase E1)
  * @changes
- *   - 1周目1・2面のミス再挑戦による2個目補助アイテムの過剰増殖を防止するため、generateStageLayout(options) へ任意の allowEarlySubItem（既定 true：options.allowEarlySubItem !== false）オプションを追加し、allowEarlySubItem が有効な場合のみ補助アイテム（1面 BOMB / 2面 FIRE）を配置するよう制御
- *   - 上記 allowEarlySubItem オプション制御およびヘッダー来歴以外の1周目1・2面主アイテム手前優先配置・3〜50面・2周目以降・ボーナス面 11x19 固定・マルチ6体＆10アイテム構成・全50面公式敵編成・ウォームストーン灰テーマ配色・縦3ゾーン分散スポーン・座標変換・209bit圧縮/復元・buildPressureSpiralCells() は v2.5 のまま 100% 維持
+ *   - ソロバランス優しめ調整（Phase E1）として、主アイテムの手前優先配置（近傍配置緩和）の対象を1周目1・2面から1周目1〜10面へ延長（補助アイテムの追加配置は従来どおり1・2面のみ・allowEarlySubItem 制御も維持）
+ *   - 固定アイテム表 STAGE_FIXED_ITEMS の REMOTE 6件を成長アイテムへ差し替え（8面 REMOTE→BOMB / 13面 REMOTE→SPEED / 20面 REMOTE→FIRE / 22面 REMOTE→BOMB / 33面 REMOTE→SPEED / 41面 REMOTE→FIRE）：成長アイテム 16/50面→22/50面、SPEED 供給は 4面のみ→4・13・33面
+ *   - 敵編成 STAGE_ENEMY_ROSTER の段差を最小限平滑化（敵総数は不変）：4面 ミンボー 2→1＆ダル 2→3 / 5面 オニール 4→3＆バロム 1 を復帰 / 14面 コンドリア 7→5＆オバピー 2 を追加
+ *   - 上記以外の2周目以降・1周目11〜50面の主アイテム1個ランダム配置・ボーナス面 11x19 固定・マルチ6体＆10アイテム構成・ウォームストーン灰テーマ配色・縦3ゾーン分散スポーン・座標変換・209bit圧縮/復元・buildPressureSpiralCells() は v2.6 のまま 100% 維持
  *
  * @history
+ *   - v2.6 (Phase B2): 1周目1・2面のミス再挑戦による2個目補助アイテムの過剰増殖を防止するため、generateStageLayout(options) へ任意の allowEarlySubItem（既定 true：options.allowEarlySubItem !== false）オプションを追加し、allowEarlySubItem が有効な場合のみ補助アイテム（1面 BOMB / 2面 FIRE）を配置するよう制御
  *   - v2.5 (Phase L1): ソロ通常面かつ1周目1・2面限定で、主アイテム（1面 FIRE / 2面 BOMB）の手前優先配置および補助アイテム（1面 BOMB / 2面 FIRE）の中盤追加配置（同時誤爆回避・段階フォールバック付き）を実装
  *   - v2.4 (Phase Q1): 全5テーマおよびボーナス面のソフトブロック色 brickHex を、ハード壁（クール青灰）と色温度＆明度で明確分離しつつ白飛びを解消するウォームストーン灰（0xb4b0a8 系）へ是正
  *   - v2.3 (Phase P2): 全5テーマおよびボーナス面のソフトブロック色 brickHex を真っ白系（0xdedad2 等）から落ち着いたクラシック・ライトグレー（0xc4c8ce 等）へ調整
@@ -133,11 +136,12 @@ const I = ITEM_TYPES;
 const E = ENEMY_TYPES;
 
 /**
- * 初代FC版準拠：ステージ 1〜50（インデックス 0〜49）の固定パワーアップパネル一覧
- * - 火力(5面): 1, 7, 15, 27, 38
- * - 爆弾(10面): 2, 5, 6, 11, 12, 17, 19, 23, 28, 32
- * - リモコン(12面): 3, 8, 13, 20, 22, 24, 29, 33, 37, 41, 44, 48
- * - スピード(1面): 4
+ * 初代FC版準拠を基礎に v2.7 ソロバランス調整で REMOTE 6件を成長アイテムへ差し替え：
+ * ステージ 1〜50（インデックス 0〜49）の固定パワーアップパネル一覧
+ * - 火力(7面): 1, 7, 15, 20, 27, 38, 41
+ * - 爆弾(12面): 2, 5, 6, 8, 11, 12, 17, 19, 22, 23, 28, 32
+ * - リモコン(6面): 3, 24, 29, 37, 44, 48
+ * - スピード(3面): 4, 13, 33
  * - 爆弾通過(8面): 9, 14, 18, 21, 25, 35, 43, 47
  * - 壁通過(6面): 10, 16, 31, 39, 42, 46
  * - パーフェクト(5面): 26, 34, 40, 45, 50
@@ -145,14 +149,14 @@ const E = ENEMY_TYPES;
  */
 export const STAGE_FIXED_ITEMS = Object.freeze([
   I.FIRE,     I.BOMB,     I.REMOTE,   I.SPEED,    I.BOMB,      // 1..5
-  I.BOMB,     I.FIRE,     I.REMOTE,   I.BOMBPASS, I.WALLPASS,  // 6..10
-  I.BOMB,     I.BOMB,     I.REMOTE,   I.BOMBPASS, I.FIRE,      // 11..15
-  I.WALLPASS, I.BOMB,     I.BOMBPASS, I.BOMB,     I.REMOTE,    // 16..20
-  I.BOMBPASS, I.REMOTE,   I.BOMB,     I.REMOTE,   I.BOMBPASS,  // 21..25
+  I.BOMB,     I.FIRE,     I.BOMB,     I.BOMBPASS, I.WALLPASS,  // 6..10
+  I.BOMB,     I.BOMB,     I.SPEED,    I.BOMBPASS, I.FIRE,      // 11..15
+  I.WALLPASS, I.BOMB,     I.BOMBPASS, I.BOMB,     I.FIRE,      // 16..20
+  I.BOMBPASS, I.BOMB,     I.BOMB,     I.REMOTE,   I.BOMBPASS,  // 21..25
   I.PERFECT,  I.FIRE,     I.BOMB,     I.REMOTE,   I.FIREMAN,   // 26..30
-  I.WALLPASS, I.BOMB,     I.REMOTE,   I.PERFECT,  I.BOMBPASS,  // 31..35
+  I.WALLPASS, I.BOMB,     I.SPEED,    I.PERFECT,  I.BOMBPASS,  // 31..35
   I.FIREMAN,  I.REMOTE,   I.FIRE,     I.WALLPASS, I.PERFECT,   // 36..40
-  I.REMOTE,   I.WALLPASS, I.BOMBPASS, I.REMOTE,   I.PERFECT,   // 41..45
+  I.FIRE,     I.WALLPASS, I.BOMBPASS, I.REMOTE,   I.PERFECT,   // 41..45
   I.WALLPASS, I.BOMBPASS, I.REMOTE,   I.FIREMAN,  I.PERFECT    // 46..50
 ]);
 
@@ -185,15 +189,16 @@ export function getStageSecretType(stageNum) {
 }
 
 /**
- * ステージ1〜50の敵編成テーブル（初代FC版公式ROMデータ100%忠実準拠）
+ * ステージ1〜50の敵編成テーブル（初代FC版公式ROMデータ準拠。
+ * v2.7 で 4・5・14面のみ段差平滑化のため内訳を入替（敵総数は不変））
  * 各エントリは [enemyType, count] ペア配列
  */
 const STAGE_ENEMY_ROSTER = Object.freeze([
   [[E.BALLOM, 6]],                                                               // 1 (6)
   [[E.BALLOM, 3], [E.ONEAL, 3]],                                                 // 2 (6)
   [[E.BALLOM, 2], [E.ONEAL, 2], [E.DAHL, 2]],                                    // 3 (6)
-  [[E.BALLOM, 1], [E.ONEAL, 1], [E.DAHL, 2], [E.MINVO, 2]],                      // 4 (6)
-  [[E.ONEAL, 4], [E.DAHL, 3]],                                                   // 5 (7)
+  [[E.BALLOM, 1], [E.ONEAL, 1], [E.DAHL, 3], [E.MINVO, 1]],                      // 4 (6) ※v2.7: ミンボー 2→1・ダル 2→3
+  [[E.BALLOM, 1], [E.ONEAL, 3], [E.DAHL, 3]],                                     // 5 (7) ※v2.7: オニール 4→3・バロム 1 復帰
   [[E.ONEAL, 2], [E.DAHL, 3], [E.MINVO, 2]],                                     // 6 (7)
   [[E.ONEAL, 2], [E.DAHL, 3], [E.OVAPE, 2]],                                     // 7 (7)
   [[E.ONEAL, 1], [E.DAHL, 2], [E.MINVO, 4]],                                     // 8 (7)
@@ -202,7 +207,7 @@ const STAGE_ENEMY_ROSTER = Object.freeze([
   [[E.ONEAL, 1], [E.DAHL, 2], [E.MINVO, 3], [E.KONDORIA, 1], [E.OVAPE, 1]],      // 11 (8)
   [[E.ONEAL, 1], [E.DAHL, 1], [E.MINVO, 1], [E.KONDORIA, 1], [E.OVAPE, 4]],      // 12 (8)
   [[E.DAHL, 3], [E.MINVO, 3], [E.OVAPE, 3]],                                     // 13 (9)
-  [[E.KONDORIA, 7], [E.PASS, 1]],                                                // 14 (8)
+  [[E.KONDORIA, 5], [E.OVAPE, 2], [E.PASS, 1]],                                  // 14 (8) ※v2.7: コンドリア 7→5・オバピー 2 追加
   [[E.DAHL, 1], [E.MINVO, 3], [E.OVAPE, 3], [E.PASS, 1]],                        // 15 (8)
   [[E.MINVO, 3], [E.OVAPE, 4], [E.PASS, 1]],                                     // 16 (8)
   [[E.DAHL, 5], [E.OVAPE, 2], [E.PASS, 1]],                                      // 17 (8)
@@ -534,11 +539,13 @@ export function generateStageLayout(options = {}) {
 
       // 扉以外のレンガからステージ固定アイテムを隠す
       const itemPool = placedBricks.filter((b) => b.idx !== doorCell.idx);
+      // v2.7: 主アイテムの手前優先配置（近傍配置緩和）は1周目1〜10面へ延長。補助アイテム追加配置は従来どおり1・2面のみ
+      const isNearPlacementStage = (loopNum === 1 && stageNum >= 1 && stageNum <= 10);
       const isEarlyRelaxStage = (loopNum === 1 && (stageNum === 1 || stageNum === 2));
 
       if (itemPool.length > 0 && stageDef.itemType) {
-        if (isEarlyRelaxStage) {
-          // 1周目1・2面限定：ライトユーザー向け取得率緩和（手前主アイテム＋条件付き中盤補助アイテム）
+        if (isNearPlacementStage) {
+          // 1周目1〜10面：ライトユーザー向け取得率緩和（手前主アイテム＋1・2面のみ条件付き中盤補助アイテム）
           const startCol = playerSpawns[0].col;
           const startRow = playerSpawns[0].row;
           const distFromStart = (b) => Math.abs(b.col - startCol) + Math.abs(b.row - startRow);
@@ -557,8 +564,8 @@ export function generateStageLayout(options = {}) {
           if (mainItemCell) {
             hiddenItems.push({ col: mainItemCell.col, row: mainItemCell.row, type: stageDef.itemType });
 
-            // ② 補助アイテム（1面 BOMB / 2面 FIRE）：allowEarlySubItem 有効時のみ中盤ソフトレンガへ追加配置（ミス再挑戦時の過剰増殖防止＆同時誤爆回避）
-            if (allowEarlySubItem) {
+            // ② 補助アイテム（1面 BOMB / 2面 FIRE）：1・2面限定かつ allowEarlySubItem 有効時のみ中盤ソフトレンガへ追加配置（ミス再挑戦時の過剰増殖防止＆同時誤爆回避）
+            if (isEarlyRelaxStage && allowEarlySubItem) {
               const subItemType = stageNum === 1 ? I.BOMB : I.FIRE;
               const subPool = itemPool.filter((b) => b.idx !== mainItemCell.idx);
               if (subPool.length > 0) {
@@ -594,7 +601,7 @@ export function generateStageLayout(options = {}) {
             }
           }
         } else {
-          // 3〜50面・2周目以降：従来通りの1個ランダム配置（100%無変更）
+          // 1周目11〜50面・2周目以降：従来通りの1個ランダム配置（100%無変更）
           const itemCell = itemPool[Math.floor(rand() * itemPool.length)];
           hiddenItems.push({ col: itemCell.col, row: itemCell.row, type: stageDef.itemType });
         }
